@@ -1,7 +1,7 @@
 /* Audarr card for Home Assistant — https://github.com/apristel/ha-audarr (by apristel, GPL-3.0)
    Library at a glance, live downloads with covers, CD rips, recently added, upcoming releases and quick actions.
    Data comes from the Audarr integration over HA's websocket; covers through HA's own login (no API key in the browser). */
-const CARD_VERSION = '0.1.0';
+const CARD_VERSION = '0.1.1';
 const SECTIONS = ['stats', 'downloads', 'ripping', 'recent', 'upcoming', 'actions'];
 
 class AudarrCard extends HTMLElement {
@@ -99,7 +99,8 @@ class AudarrCard extends HTMLElement {
   _render() {
     if (!this.shadowRoot || !this._config) return;
     const c = this._config, d = this._data, esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-    const size = n => { n = Number(n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i < 3 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i]; };
+    // decimal units, like Home Assistant's own data-size sensors (so the card and the sensor show the same number)
+    const size = n => { n = Number(n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i < 3 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i]; };
     const num = n => Number(n || 0).toLocaleString();
     let body = '';
     if (this._err) body = `<div class="msg err">${esc(this._err)}</div>`;
@@ -185,7 +186,7 @@ AudarrCard.css = `
     border: 1px solid var(--line); background: transparent; color: var(--fg); }
   .acts button:hover { border-color: var(--ac); } .acts button.primary { background: var(--ac); border-color: var(--ac); color: #fff; }
   .sig { margin-top: 12px; text-align: right; font-size: 10.5px; color: var(--mut); opacity: .55; }
-  @media (max-width: 500px) { .stats { grid-template-columns: repeat(3, 1fr); } .stats > div:nth-child(n+4) { grid-column: span 1; } }
+  @media (max-width: 500px) { .stats { grid-template-columns: repeat(6, 1fr); } .stats > div { grid-column: span 2; } .stats > div:nth-child(n+4) { grid-column: span 3; } }
 `;
 
 if (!customElements.get('audarr-card')) customElements.define('audarr-card', AudarrCard);
