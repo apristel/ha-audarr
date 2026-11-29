@@ -1,0 +1,197 @@
+/* Audarr card for Home Assistant — https://github.com/apristel/ha-audarr (by apristel, GPL-3.0)
+   Library at a glance, live downloads with covers, CD rips, recently added, upcoming releases and quick actions.
+   Data comes from the Audarr integration over HA's websocket; covers through HA's own login (no API key in the browser). */
+const CARD_VERSION = '0.1.0';
+const SECTIONS = ['stats', 'downloads', 'ripping', 'recent', 'upcoming', 'actions'];
+
+class AudarrCard extends HTMLElement {
+  static getStubConfig() { return { type: 'custom:audarr-card' }; }
+
+  static getConfigForm() {
+    return {
+      schema: [
+        { name: 'title', selector: { text: {} } },
+        { name: 'entry_id', selector: { config_entry: { integration: 'audarr' } } },
+        { type: 'grid', name: '', schema: SECTIONS.map(s => ({ name: 'show_' + s, selector: { boolean: {} } })) },
+        { name: 'recent_count', selector: { number: { min: 3, max: 12, mode: 'box' } } },
+      ],
+      computeLabel: s => ({ title: 'Title', entry_id: 'Audarr', recent_count: 'Recently added (how many)',
+        show_stats: 'Library numbers', show_downloads: 'Downloads', show_ripping: 'CD ripping', show_recent: 'Recently added',
+        show_upcoming: 'Upcoming releases', show_actions: 'Action buttons' }[s.name] || s.name),
+    };
+  }
+
+  setConfig(config) {
+    this._config = Object.assign({ recent_count: 8 }, config || {});
+    SECTIONS.forEach(s => { if (this._config['show_' + s] === undefined) this._config['show_' + s] = true; });
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._render();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._start();
+  }
+
+  getCardSize() { return 8; }
+  getGridOptions() { return { columns: 12, min_columns: 6, rows: 'auto' }; }
+
+  connectedCallback() { if (this._hass && !this._timer) this._start(); }
+  disconnectedCallback() {
+    clearInterval(this._timer); this._timer = null;
+    (this._unsubs || []).forEach(u => { try { u(); } catch (e) { /* gone */ } });
+    this._unsubs = [];
+  }
+
+  async _start() {
+    if (this._timer) return;
+    await this._load();
+    this._timer = setInterval(() => this._load(), 15000);
+    this._unsubs = [];
+    for (const ev of ['audarr_grab', 'audarr_import', 'audarr_failure', 'audarr_rip']) {
+      try { this._unsubs.push(await this._hass.connection.subscribeEvents(() => setTimeout(() => this._load(), 800), ev)); }
+      catch (e) { /* not allowed for this user: polling still works */ }
+    }
+  }
+
+  async _load() {
+    try {
+      const msg = { type: 'audarr/summary' };
+      if (this._config.entry_id) msg.entry_id = this._config.entry_id;
+      this._data = await this._hass.connection.sendMessagePromise(msg);
+      this._err = null;
+    } catch (e) {
+      this._err = e && e.message ? e.message : 'Audarr is not reachable';
+    }
+    this._render();
+  }
+
+  /* covers: fetched with HA's auth, kept as blob URLs */
+  _cover(kind, id) {
+    if (!id || !this._data) return '';
+    this._covers = this._covers || {};
+    const key = kind + id;
+    if (this._covers[key] !== undefined) return this._covers[key] || '';
+    this._covers[key] = null;
+    this._hass.fetchWithAuth(`/api/audarr/${this._data.entry_id}/cover/${kind}/${id}`)
+      .then(r => r.ok ? r.blob() : null)
+      .then(b => { this._covers[key] = b ? URL.createObjectURL(b) : ''; this._render(); })
+      .catch(() => { this._covers[key] = ''; });
+    return '';
+  }
+
+  _open(hash) {
+    if (this._data && this._data.url) window.open(this._data.url + '/' + (hash || ''), '_blank', 'noopener');
+  }
+
+  async _action(cmd, label) {
+    try {
+      await this._hass.callService('audarr', 'run_command', Object.assign({ command: cmd }, this._config.entry_id ? { config_entry_id: this._config.entry_id } : {}));
+      this._toast(label + ' started');
+    } catch (e) { this._toast('Audarr: ' + (e.message || e)); }
+  }
+
+  _toast(message) {
+    this.dispatchEvent(new CustomEvent('hass-notification', { detail: { message }, bubbles: true, composed: true }));
+  }
+
+  _render() {
+    if (!this.shadowRoot || !this._config) return;
+    const c = this._config, d = this._data, esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    const size = n => { n = Number(n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i < 3 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i]; };
+    const num = n => Number(n || 0).toLocaleString();
+    let body = '';
+    if (this._err) body = `<div class="msg err">${esc(this._err)}</div>`;
+    else if (!d) body = '<div class="msg">Loading…</div>';
+    else {
+      const L = d.library || {}, health = d.health || [];
+      body += `<div class="head">
+          <div class="brand"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#19b37a"/><circle cx="32" cy="32" r="19" fill="none" stroke="#0b5e41" stroke-width="3"/><path d="M20 46 32 14l12 32" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="34" r="3.5" fill="#0b5e41"/></svg>
+            <div><div class="t">${esc(c.title || d.instance || 'Audarr')}</div><div class="v">v${esc(d.version)}</div></div></div>
+          <div class="chips">${d.healthy ? '<span class="chip ok">● All good</span>' : `<span class="chip warn" title="${esc(health.map(h => h.message).join('\n'))}">● ${health.length} issue${health.length === 1 ? '' : 's'}</span>`}
+            ${L.blocked ? `<span class="chip bad" data-open="#/activity/queue">${L.blocked} blocked</span>` : ''}
+            ${d.downloading ? `<span class="chip blue">${d.downloading} downloading</span>` : ''}</div></div>`;
+      if (c.show_stats) body += `<div class="stats">
+          <div><b>${num(L.artists)}</b><span>artists</span></div><div><b>${num(L.albums)}</b><span>albums</span></div>
+          <div><b>${num(L.files)}</b><span>tracks</span></div><div><b>${size(L.size)}</b><span>on disk</span></div>
+          <div class="${L.missing ? 'hl' : ''}" data-open="#/wanted/missing"><b>${num(L.missing)}</b><span>missing</span></div></div>`;
+      const q = (d.queue || []).filter(x => ['queued', 'downloading', 'importing', 'completed'].includes(x.status));
+      if (c.show_downloads && q.length) body += `<div class="sec"><div class="h">Downloading</div>` + q.slice(0, 6).map(x => `
+          <div class="dl" data-open="#/activity/queue"><div class="cv" style="${this._cover('album', x.album_id) ? `background-image:url(${this._cover('album', x.album_id)})` : ''}"></div>
+            <div class="info"><div class="n">${esc(x.artist_name)} – ${esc(x.album_title)}</div>
+              <div class="bar"><i style="width:${Math.max(2, Math.min(100, x.progress || (x.status === 'importing' ? 100 : 0)))}%"></i></div>
+              <div class="s">${esc(x.status === 'downloading' ? (x.progress != null ? Math.round(x.progress) + '%' : 'downloading') + (x.eta ? ' · ' + esc(x.eta) : '') : x.status)} · ${esc(x.quality_title || '')}</div></div></div>`).join('') + '</div>';
+      const st = ((d.ripping || {}).stations || []), busy = st.find(s => s.job && ['queued', 'ripping', 'rereading', 'finalizing'].includes(s.job.state));
+      if (c.show_ripping && busy) {
+        const p = busy.progress || 0, r = 26, circ = 2 * Math.PI * r;
+        body += `<div class="sec"><div class="h">Ripping a CD</div><div class="rip" data-open="#/rip">
+            <svg viewBox="0 0 64 64" class="ring"><circle cx="32" cy="32" r="${r}" class="bg"/><circle cx="32" cy="32" r="${r}" class="fg" style="stroke-dasharray:${circ};stroke-dashoffset:${circ * (1 - p / 100)}"/><text x="32" y="37">${p}%</text></svg>
+            <div class="info"><div class="n">${esc(busy.name)}</div><div class="s">${esc(busy.job.state)}${busy.job.message ? ' — ' + esc(busy.job.message) : ''}</div></div></div></div>`;
+      }
+      const rec = (d.recent || []).slice(0, c.recent_count || 8);
+      if (c.show_recent && rec.length) body += `<div class="sec"><div class="h">Recently added</div><div class="row">` + rec.map(x => `
+          <div class="alb" title="${esc(x.artist)} – ${esc(x.album)}" data-open="#/artist/${x.artist_id}"><div class="cv big" style="${this._cover('album', x.album_id) ? `background-image:url(${this._cover('album', x.album_id)})` : ''}">${x.event === 'ripped' ? '<span class="tag">CD</span>' : ''}</div>
+            <div class="n">${esc(x.album)}</div><div class="s">${esc(x.artist)}</div></div>`).join('') + '</div></div>';
+      const up = (d.upcoming || []).slice(0, 4);
+      if (c.show_upcoming && up.length) body += `<div class="sec"><div class="h">Coming up</div>` + up.map(x => {
+          const dt = new Date(x.release_date + 'T12:00:00');
+          return `<div class="up" data-open="#/artist/${x.artist_id}"><div class="date"><b>${dt.getDate()}</b><span>${dt.toLocaleString(undefined, { month: 'short' })}</span></div>
+            <div class="info"><div class="n">${esc(x.title)}</div><div class="s">${esc(x.artist_name)} · ${esc(x.album_type || 'Album')}</div></div></div>`; }).join('') + '</div>';
+      if (c.show_actions) body += `<div class="acts">
+          <button data-cmd="MissingAlbumSearch" data-label="Search all missing">Search missing</button>
+          <button data-cmd="RssSync" data-label="RSS sync">RSS sync</button>
+          <button class="primary" data-open="">Open Audarr</button></div>`;
+    }
+    this.shadowRoot.innerHTML = `<style>${AudarrCard.css}</style><ha-card>${body}<div class="sig">Audarr · by apristel</div></ha-card>`;
+    this.shadowRoot.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => this._open(el.dataset.open)));
+    this.shadowRoot.querySelectorAll('[data-cmd]').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); this._action(el.dataset.cmd, el.dataset.label); }));
+  }
+}
+
+AudarrCard.css = `
+  :host { --ac: #19b37a; --ac2: #2be09a; --fg: var(--primary-text-color); --mut: var(--secondary-text-color); --line: var(--divider-color, rgba(127,127,127,.2)); }
+  ha-card { padding: 16px; overflow: hidden; }
+  .msg { padding: 18px; color: var(--mut); } .msg.err { color: var(--error-color, #e2574c); }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; } .brand svg { width: 38px; height: 38px; filter: drop-shadow(0 4px 10px rgba(25,179,122,.4)); }
+  .brand .t { font-size: 18px; font-weight: 700; } .brand .v { font-size: 12px; color: var(--mut); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: rgba(127,127,127,.12); }
+  .chip.ok { color: var(--ac); background: rgba(25,179,122,.14); } .chip.warn { color: #e8a53a; background: rgba(232,165,58,.15); }
+  .chip.bad { color: #e2574c; background: rgba(226,87,76,.14); cursor: pointer; } .chip.blue { color: #3c8fdc; background: rgba(60,143,220,.14); }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 14px 0 4px; }
+  .stats > div { text-align: center; padding: 10px 4px; border-radius: 12px; background: rgba(127,127,127,.07); }
+  .stats b { display: block; font-size: 18px; } .stats span { font-size: 11.5px; color: var(--mut); }
+  .stats .hl b { color: #e8a53a; } .stats [data-open] { cursor: pointer; }
+  .sec { margin-top: 16px; } .h { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--mut); margin-bottom: 8px; }
+  .cv { width: 44px; height: 44px; border-radius: 8px; flex: none; background: rgba(127,127,127,.15) center/cover no-repeat; position: relative; }
+  .cv.big { width: 100%; height: auto; aspect-ratio: 1; border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+  .dl, .rip, .up { display: flex; align-items: center; gap: 12px; padding: 6px 0; cursor: pointer; }
+  .info { flex: 1; min-width: 0; } .n { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .s { font-size: 12px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 6px; border-radius: 3px; background: rgba(127,127,127,.18); overflow: hidden; margin: 5px 0 3px; }
+  .bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--ac), var(--ac2)); transition: width .6s; }
+  .ring { width: 58px; height: 58px; flex: none; } .ring circle { fill: none; stroke-width: 6; } .ring .bg { stroke: rgba(127,127,127,.18); }
+  .ring .fg { stroke: var(--ac); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 32px 32px; transition: stroke-dashoffset .6s; }
+  .ring text { font-size: 13px; font-weight: 700; text-anchor: middle; fill: var(--fg); }
+  .row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(96px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+  .alb { cursor: pointer; min-width: 0; } .alb .n { font-size: 12.5px; margin-top: 6px; } .alb .s { font-size: 11.5px; }
+  .tag { position: absolute; right: 6px; top: 6px; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: var(--ac); color: #fff; }
+  .date { width: 44px; flex: none; text-align: center; border-radius: 10px; padding: 4px 0; background: rgba(25,179,122,.12); color: var(--ac); }
+  .date b { display: block; font-size: 17px; line-height: 1.1; } .date span { font-size: 11px; text-transform: uppercase; }
+  .acts { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  .acts button { flex: 1 1 auto; font: inherit; font-size: 13px; font-weight: 600; padding: 9px 12px; border-radius: 10px; cursor: pointer;
+    border: 1px solid var(--line); background: transparent; color: var(--fg); }
+  .acts button:hover { border-color: var(--ac); } .acts button.primary { background: var(--ac); border-color: var(--ac); color: #fff; }
+  .sig { margin-top: 12px; text-align: right; font-size: 10.5px; color: var(--mut); opacity: .55; }
+  @media (max-width: 500px) { .stats { grid-template-columns: repeat(3, 1fr); } .stats > div:nth-child(n+4) { grid-column: span 1; } }
+`;
+
+if (!customElements.get('audarr-card')) customElements.define('audarr-card', AudarrCard);
+window.customCards = window.customCards || [];
+if (!window.customCards.some(c => c.type === 'audarr-card')) {
+  window.customCards.push({ type: 'audarr-card', name: 'Audarr', preview: true, description: 'Your music library: downloads, CD rips, recently added, upcoming releases.',
+    documentationURL: 'https://github.com/apristel/ha-audarr' });
+}
+console.info('%c AUDARR-CARD %c ' + CARD_VERSION + ' · by apristel ', 'color:#fff;background:#19b37a;font-weight:700', 'color:#19b37a');

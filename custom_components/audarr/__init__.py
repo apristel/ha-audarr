@@ -1,0 +1,264 @@
+"""Audarr for Home Assistant: library, queue, ripping and actions for the Audarr music manager.
+
+https://github.com/apristel/ha-audarr — by apristel, GPL-3.0."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+import os
+import secrets
+
+from aiohttp import web
+import voluptuous as vol
+
+from homeassistant.components import webhook, websocket_api
+from homeassistant.components.http import HomeAssistantView, StaticPathConfig
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import CONF_API_KEY, CONF_URL, Platform
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
+
+from .api import AudarrClient, AudarrError
+from .const import CARD_URL, COMMANDS, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN, EVENTS
+from .coordinator import AudarrCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+VERSION = "0.1.0"
+
+
+@dataclass
+class AudarrData:
+    client: AudarrClient
+    coordinator: AudarrCoordinator
+    webhook_id: str
+
+
+type AudarrConfigEntry = ConfigEntry[AudarrData]
+
+
+# ------------------------------------------------------------------ setup
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Once per HA start: the card, the cover proxy, websocket data for the card, and the actions."""
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(CARD_URL, os.path.join(os.path.dirname(__file__), "www", "audarr-card.js"), False)])
+    if "frontend" in hass.config.components:
+        from homeassistant.components.frontend import add_extra_js_url
+        add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")          # the card is available without adding a resource
+    hass.http.register_view(AudarrCoverView())
+    websocket_api.async_register_command(hass, ws_summary)
+    _register_services(hass)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: AudarrConfigEntry) -> bool:
+    client = AudarrClient(async_get_clientsession(hass), entry.data[CONF_URL], entry.data[CONF_API_KEY])
+    coordinator = AudarrCoordinator(hass, entry, client, entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
+    await coordinator.async_config_entry_first_refresh()
+
+    wid = entry.data.get("webhook_id")
+    if not wid:
+        wid = secrets.token_hex(16)
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "webhook_id": wid})
+    entry.runtime_data = AudarrData(client, coordinator, wid)
+
+    # Audarr pushes grabs / imports / failures / rips here the moment they happen
+    webhook.async_register(hass, DOMAIN, "Audarr", wid, _handle_webhook, local_only=True)
+    try:
+        url = webhook.async_generate_url(hass, wid, allow_internal=True, allow_ip=True, prefer_external=False)
+        await client.ensure_webhook(url)
+    except (AudarrError, Exception) as e:                          # events are a bonus; polling still works
+        _LOGGER.warning("Could not set up Audarr's webhook to Home Assistant: %s", e)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_reload_on_options))
+    return True
+
+
+async def _reload_on_options(hass: HomeAssistant, entry: AudarrConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: AudarrConfigEntry) -> bool:
+    webhook.async_unregister(hass, entry.runtime_data.webhook_id)
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: AudarrConfigEntry) -> None:
+    """Integration deleted: take Home Assistant's webhook out of Audarr too."""
+    try:
+        await AudarrClient(async_get_clientsession(hass), entry.data[CONF_URL], entry.data[CONF_API_KEY]).remove_webhook()
+    except Exception:                                              # Audarr may be gone already
+        pass
+
+
+# ------------------------------------------------------------------ webhook -> events
+async def _handle_webhook(hass: HomeAssistant, webhook_id: str, request: web.Request) -> None:
+    try:
+        data = await request.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    etype = str(data.get("eventType") or "").lower()
+    entry = next((e for e in hass.config_entries.async_entries(DOMAIN)
+                  if e.state is ConfigEntryState.LOADED and e.runtime_data.webhook_id == webhook_id), None)
+    if etype in EVENTS:
+        album, artist = data.get("album") or {}, data.get("artist") or {}
+        hass.bus.async_fire(f"{DOMAIN}_{etype}", {
+            "artist": artist.get("name"), "artist_id": artist.get("id"), "album": album.get("title"),
+            "album_id": album.get("id"), "year": album.get("year"), "title": data.get("title"),
+            "quality": data.get("quality"), "reason": data.get("reason"), "verdict": data.get("verdict"),
+            "config_entry_id": entry.entry_id if entry else None})
+    if entry:
+        await entry.runtime_data.coordinator.async_request_refresh()
+    return None
+
+
+# ------------------------------------------------------------------ card data + covers
+@websocket_api.websocket_command({vol.Required("type"): "audarr/summary", vol.Optional("entry_id"): str})
+@websocket_api.async_response
+async def ws_summary(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    entry = _entry(hass, msg.get("entry_id"))
+    if not entry:
+        connection.send_error(msg["id"], "not_found", "No Audarr is set up")
+        return
+    data = dict(entry.runtime_data.coordinator.data or {})
+    data.update(entry_id=entry.entry_id, url=entry.data[CONF_URL])
+    connection.send_result(msg["id"], data)
+
+
+class AudarrCoverView(HomeAssistantView):
+    """Album / artist art through Home Assistant's own login — the Audarr API key never reaches the browser."""
+    url = "/api/audarr/{entry_id}/cover/{kind}/{item_id}"
+    name = "api:audarr:cover"
+    requires_auth = True
+
+    async def get(self, request: web.Request, entry_id: str, kind: str, item_id: str) -> web.Response:
+        hass = request.app["hass"]
+        entry = _entry(hass, entry_id)
+        if not entry or kind not in ("album", "artist") or not item_id.isdigit():
+            return web.Response(status=404)
+        try:
+            body, ctype = await entry.runtime_data.client.cover(kind, int(item_id))
+        except AudarrError:
+            return web.Response(status=404)
+        return web.Response(body=body, content_type=ctype.split(";")[0],
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+
+# ------------------------------------------------------------------ actions
+def _entry(hass: HomeAssistant, entry_id: str | None) -> AudarrConfigEntry | None:
+    entries = [e for e in hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED]
+    if entry_id:
+        return next((e for e in entries if e.entry_id == entry_id), None)
+    return entries[0] if entries else None
+
+
+def _client(hass: HomeAssistant, call: ServiceCall) -> tuple[AudarrClient, AudarrConfigEntry]:
+    entry = _entry(hass, call.data.get("config_entry_id"))
+    if not entry:
+        raise ServiceValidationError("Audarr is not set up (or not loaded)")
+    return entry.runtime_data.client, entry
+
+
+ENTRY = {vol.Optional("config_entry_id"): cv.string}
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    async def run(coro):
+        try:
+            return await coro
+        except AudarrError as e:
+            raise HomeAssistantError(f"Audarr: {e}") from e
+
+    async def search_artist(call: ServiceCall) -> ServiceResponse:
+        c, _ = _client(hass, call)
+        res = await run(c.lookup(call.data["name"]))
+        return {"artists": [{k: a.get(k) for k in ("mbid", "name", "disambiguation", "type", "country", "in_library", "score")}
+                            for a in (res or [])[: call.data.get("limit", 5)]]}
+
+    async def add_artist(call: ServiceCall) -> ServiceResponse:
+        c, entry = _client(hass, call)
+        mbid = call.data.get("mbid")
+        name = None
+        if not mbid and not call.data.get("name"):
+            raise ServiceValidationError("Give the artist's name or MusicBrainz id")
+        if not mbid:
+            found = await run(c.lookup(call.data["name"]))
+            if not found:
+                raise ServiceValidationError(f"No artist called '{call.data['name']}' on MusicBrainz")
+            mbid, name = found[0]["mbid"], found[0]["name"]
+        d = await run(c.defaults())
+        if not d["roots"]:
+            raise ServiceValidationError("Add a root folder in Audarr first")
+        body = {"mbid": mbid, "root_folder_id": d["roots"][0]["id"],
+                "quality_profile_id": call.data.get("quality_profile_id") or d["quality_profiles"][0]["id"],
+                "metadata_profile_id": call.data.get("metadata_profile_id") or d["metadata_profiles"][0]["id"],
+                "monitor": call.data.get("monitor", "all"), "search": call.data.get("search", True)}
+        a = await run(c.add_artist(body))
+        await entry.runtime_data.coordinator.async_request_refresh()
+        return {"artist_id": a.get("id"), "name": a.get("name") or name, "mbid": mbid}
+
+    async def search_album(call: ServiceCall) -> None:
+        c, _ = _client(hass, call)
+        await run(c.command("AlbumSearch", album_ids=[int(x) for x in call.data["album_id"]]))
+
+    async def monitor_album(call: ServiceCall) -> None:
+        c, entry = _client(hass, call)
+        await run(c.monitor_albums([int(x) for x in call.data["album_id"]], call.data.get("monitored", True)))
+        await entry.runtime_data.coordinator.async_request_refresh()
+
+    async def monitor_artist_albums(call: ServiceCall) -> None:
+        c, entry = _client(hass, call)
+        await run(c.artist_albums([int(x) for x in call.data["artist_id"]], call.data["albums"]))
+        await entry.runtime_data.coordinator.async_request_refresh()
+
+    async def remove_from_queue(call: ServiceCall) -> None:
+        c, entry = _client(hass, call)
+        await run(c.remove_from_queue(call.data["queue_id"], call.data.get("blocklist", True)))
+        await entry.runtime_data.coordinator.async_request_refresh()
+
+    async def import_anyway(call: ServiceCall) -> ServiceResponse:
+        c, entry = _client(hass, call)
+        r = await run(c.import_anyway(call.data["queue_id"]))
+        await entry.runtime_data.coordinator.async_request_refresh()
+        return {"ok": bool(r and r.get("ok")), "result": (r or {}).get("result") or (r or {}).get("reason")}
+
+    async def run_command(call: ServiceCall) -> None:
+        c, entry = _client(hass, call)
+        await run(c.command(call.data["command"]))
+        await entry.runtime_data.coordinator.async_request_refresh()
+
+    async def get_summary(call: ServiceCall) -> ServiceResponse:
+        _, entry = _client(hass, call)
+        await entry.runtime_data.coordinator.async_request_refresh()
+        return dict(entry.runtime_data.coordinator.data or {})
+
+    ids = vol.All(cv.ensure_list, [vol.Coerce(int)])
+    reg = hass.services.async_register
+    reg(DOMAIN, "search_artist", search_artist, vol.Schema({**ENTRY, vol.Required("name"): cv.string,
+                                                            vol.Optional("limit", default=5): vol.Range(min=1, max=25)}),
+        supports_response=SupportsResponse.ONLY)
+    reg(DOMAIN, "add_artist", add_artist, vol.Schema({**ENTRY, vol.Exclusive("name", "who"): cv.string,
+                                                      vol.Exclusive("mbid", "who"): cv.string,
+                                                      vol.Optional("monitor", default="all"): vol.In(["all", "future", "missing", "existing", "latest", "first", "none"]),
+                                                      vol.Optional("search", default=True): cv.boolean,
+                                                      vol.Optional("quality_profile_id"): vol.Coerce(int),
+                                                      vol.Optional("metadata_profile_id"): vol.Coerce(int)}),
+        supports_response=SupportsResponse.OPTIONAL)
+    reg(DOMAIN, "search_album", search_album, vol.Schema({**ENTRY, vol.Required("album_id"): ids}))
+    reg(DOMAIN, "monitor_album", monitor_album, vol.Schema({**ENTRY, vol.Required("album_id"): ids,
+                                                            vol.Optional("monitored", default=True): cv.boolean}))
+    reg(DOMAIN, "monitor_artist_albums", monitor_artist_albums, vol.Schema({**ENTRY, vol.Required("artist_id"): ids,
+                                                                            vol.Required("albums"): vol.In(["all", "missing", "none"])}))
+    reg(DOMAIN, "remove_from_queue", remove_from_queue, vol.Schema({**ENTRY, vol.Required("queue_id"): vol.Coerce(int),
+                                                                    vol.Optional("blocklist", default=True): cv.boolean}))
+    reg(DOMAIN, "import_anyway", import_anyway, vol.Schema({**ENTRY, vol.Required("queue_id"): vol.Coerce(int)}),
+        supports_response=SupportsResponse.OPTIONAL)
+    reg(DOMAIN, "run_command", run_command, vol.Schema({**ENTRY, vol.Required("command"): vol.In(COMMANDS)}))
+    reg(DOMAIN, "get_summary", get_summary, vol.Schema(ENTRY), supports_response=SupportsResponse.ONLY)

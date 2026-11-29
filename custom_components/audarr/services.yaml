@@ -1,0 +1,48 @@
+search_artist:
+  fields:
+    name: {required: true, example: Royal Blood, selector: {text: {}}}
+    limit: {default: 5, selector: {number: {min: 1, max: 25}}}
+    config_entry_id: &entry {selector: {config_entry: {integration: audarr}}}
+add_artist:
+  fields:
+    name: {example: Royal Blood, selector: {text: {}}}
+    mbid: {selector: {text: {}}}
+    monitor:
+      default: all
+      selector: {select: {options: [all, future, missing, existing, latest, first, none], translation_key: monitor}}
+    search: {default: true, selector: {boolean: {}}}
+    quality_profile_id: {selector: {number: {min: 1, max: 999, mode: box}}}
+    metadata_profile_id: {selector: {number: {min: 1, max: 999, mode: box}}}
+    config_entry_id: *entry
+search_album:
+  fields:
+    album_id: {required: true, example: 128, selector: {object: {}}}
+    config_entry_id: *entry
+monitor_album:
+  fields:
+    album_id: {required: true, example: 128, selector: {object: {}}}
+    monitored: {default: true, selector: {boolean: {}}}
+    config_entry_id: *entry
+monitor_artist_albums:
+  fields:
+    artist_id: {required: true, example: 12, selector: {object: {}}}
+    albums: {required: true, selector: {select: {options: [all, missing, none], translation_key: albums}}}
+    config_entry_id: *entry
+remove_from_queue:
+  fields:
+    queue_id: {required: true, selector: {number: {min: 1, max: 999999999, mode: box}}}
+    blocklist: {default: true, selector: {boolean: {}}}
+    config_entry_id: *entry
+import_anyway:
+  fields:
+    queue_id: {required: true, selector: {number: {min: 1, max: 999999999, mode: box}}}
+    config_entry_id: *entry
+run_command:
+  fields:
+    command:
+      required: true
+      selector: {select: {options: [RssSync, MissingAlbumSearch, RefreshAllArtists, RescanLibrary, Backup, Housekeeping, CheckDownloads, OrganizeAll], translation_key: command}}
+    config_entry_id: *entry
+get_summary:
+  fields:
+    config_entry_id: *entry

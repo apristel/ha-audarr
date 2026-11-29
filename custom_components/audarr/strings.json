@@ -1,0 +1,329 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Audarr",
+        "description": "Audarr's address and its API key (Audarr › Settings › General › API key).",
+        "data": {
+          "url": "Address",
+          "api_key": "API key"
+        },
+        "data_description": {
+          "url": "For example http://192.168.1.10:8690",
+          "api_key": "Audarr › Settings › General"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Audarr API key changed",
+        "description": "Enter Audarr's current API key.",
+        "data": {
+          "api_key": "API key"
+        }
+      },
+      "reconfigure": {
+        "title": "Change Audarr connection",
+        "data": {
+          "url": "Address",
+          "api_key": "API key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Can't reach Audarr at that address.",
+      "invalid_auth": "Audarr refused the API key.",
+      "not_audarr": "Something answered, but it isn't Audarr."
+    },
+    "abort": {
+      "already_configured": "This Audarr is already set up.",
+      "reauth_successful": "API key updated.",
+      "reconfigure_successful": "Connection updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Audarr options",
+        "data": {
+          "scan_interval": "Refresh every (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "Imports, grabs and rips also arrive instantly through Audarr's webhook."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "artists": {
+        "name": "Artists"
+      },
+      "albums": {
+        "name": "Albums"
+      },
+      "monitored_albums": {
+        "name": "Monitored albums"
+      },
+      "track_files": {
+        "name": "Tracks"
+      },
+      "library_size": {
+        "name": "Library size"
+      },
+      "missing_albums": {
+        "name": "Missing albums"
+      },
+      "cutoff_unmet": {
+        "name": "Upgrades wanted"
+      },
+      "wrong_files": {
+        "name": "Wrong files"
+      },
+      "downloading": {
+        "name": "Downloading"
+      },
+      "blocked_downloads": {
+        "name": "Blocked downloads"
+      },
+      "health_issues": {
+        "name": "Health issues"
+      },
+      "last_import": {
+        "name": "Last added"
+      },
+      "next_release": {
+        "name": "Next release"
+      },
+      "rip_status": {
+        "name": "CD ripping"
+      },
+      "version": {
+        "name": "Version"
+      }
+    },
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem"
+      },
+      "ripping": {
+        "name": "Ripping"
+      },
+      "station_online": {
+        "name": "Ripping station online"
+      }
+    },
+    "button": {
+      "rss_sync": {
+        "name": "RSS sync"
+      },
+      "search_missing": {
+        "name": "Search all missing"
+      },
+      "refresh_artists": {
+        "name": "Refresh all artists"
+      },
+      "rescan_library": {
+        "name": "Rescan library"
+      },
+      "backup": {
+        "name": "Back up now"
+      }
+    },
+    "calendar": {
+      "releases": {
+        "name": "Releases"
+      }
+    },
+    "todo": {
+      "wanted": {
+        "name": "Wanted albums"
+      }
+    }
+  },
+  "selector": {
+    "monitor": {
+      "options": {
+        "all": "All albums",
+        "future": "Future albums",
+        "missing": "Missing albums",
+        "existing": "Existing albums",
+        "latest": "Latest album",
+        "first": "First album",
+        "none": "None"
+      }
+    },
+    "albums": {
+      "options": {
+        "all": "Monitor all albums",
+        "missing": "Monitor albums I don't have",
+        "none": "Unmonitor all albums"
+      }
+    },
+    "command": {
+      "options": {
+        "RssSync": "RSS sync",
+        "MissingAlbumSearch": "Search all missing",
+        "RefreshAllArtists": "Refresh all artists",
+        "RescanLibrary": "Rescan library",
+        "Backup": "Back up",
+        "Housekeeping": "Housekeeping",
+        "CheckDownloads": "Check downloads",
+        "OrganizeAll": "Organize whole library"
+      }
+    }
+  },
+  "services": {
+    "search_artist": {
+      "name": "Search artist",
+      "description": "Look up an artist on MusicBrainz (returns matches; nothing is added).",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Artist to look for."
+        },
+        "limit": {
+          "name": "Results",
+          "description": "How many matches to return."
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "add_artist": {
+      "name": "Add artist",
+      "description": "Add an artist to Audarr by name (best MusicBrainz match) or MusicBrainz id.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Artist name — the best match is added."
+        },
+        "mbid": {
+          "name": "MusicBrainz id",
+          "description": "Exact artist id instead of a name."
+        },
+        "monitor": {
+          "name": "Monitor",
+          "description": "Which albums Audarr should look for."
+        },
+        "search": {
+          "name": "Search now",
+          "description": "Search for the monitored albums right away."
+        },
+        "quality_profile_id": {
+          "name": "Quality profile id",
+          "description": "Default: the first profile."
+        },
+        "metadata_profile_id": {
+          "name": "Metadata profile id",
+          "description": "Default: the first profile."
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "search_album": {
+      "name": "Search album",
+      "description": "Search the indexers for these albums now.",
+      "fields": {
+        "album_id": {
+          "name": "Album id(s)",
+          "description": "One id or a list."
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "monitor_album": {
+      "name": "Monitor album",
+      "description": "Monitor or unmonitor albums.",
+      "fields": {
+        "album_id": {
+          "name": "Album id(s)",
+          "description": "One id or a list."
+        },
+        "monitored": {
+          "name": "Monitored"
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "monitor_artist_albums": {
+      "name": "Monitor an artist's albums",
+      "description": "Monitor all, only missing, or none of an artist's albums.",
+      "fields": {
+        "artist_id": {
+          "name": "Artist id(s)",
+          "description": "One id or a list."
+        },
+        "albums": {
+          "name": "Albums"
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "remove_from_queue": {
+      "name": "Remove from queue",
+      "description": "Remove a download from the queue (and from the download client).",
+      "fields": {
+        "queue_id": {
+          "name": "Queue id"
+        },
+        "blocklist": {
+          "name": "Blocklist",
+          "description": "Never grab this release again."
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "import_anyway": {
+      "name": "Import anyway",
+      "description": "Import a blocked download even though its files don't match the tracklist.",
+      "fields": {
+        "queue_id": {
+          "name": "Queue id"
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "run_command": {
+      "name": "Run task",
+      "description": "Run one of Audarr's tasks.",
+      "fields": {
+        "command": {
+          "name": "Task"
+        },
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    },
+    "get_summary": {
+      "name": "Get summary",
+      "description": "Everything Audarr knows right now: library, queue, recent, upcoming, ripping.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Audarr",
+          "description": "Which Audarr to use (only needed if you have more than one)."
+        }
+      }
+    }
+  }
+}

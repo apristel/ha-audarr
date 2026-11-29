@@ -1,0 +1,115 @@
+"""Config flow, setup with a realistic Audarr summary, entities, actions, webhook events, card data."""
+from homeassistant import config_entries
+from homeassistant.const import CONF_API_KEY, CONF_URL
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+
+from custom_components.audarr.const import DOMAIN
+
+URL = "http://audarr.test:8690"
+SUMMARY = {
+    "version": "0.9.4", "instance": "Audarr", "healthy": False,
+    "health": [{"type": "warning", "source": "Queue", "message": "1 download(s) need attention"}],
+    "library": {"artists": 73, "albums": 1415, "monitored": 826, "files": 9972, "size": 410883536282, "queue": 1,
+                "blocked": 1, "missing": 295, "cutoff_unmet": 1, "wrong_files": 0},
+    "queue": [{"id": 7, "album_id": 128, "artist_id": 3, "artist_name": "Eric Clapton", "album_title": "Clapton",
+               "title": "Eric Clapton-Clapton-2010-FLAC", "status": "downloading", "progress": 42.5, "eta": "3m",
+               "quality_title": "FLAC"},
+              {"id": 8, "album_id": 29, "artist_id": 4, "artist_name": "Beyoncé", "album_title": "BEYONCÉ",
+               "title": "x", "status": "blocked", "status_message": "only 13 of 32"}],
+    "downloading": 1,
+    "recent": [{"date": 1795990000, "event": "imported", "album_id": 29, "artist_id": 4, "album": "BEYONCÉ",
+                "artist": "Beyoncé", "year": "2013", "quality": "flac"}],
+    "upcoming": [{"id": 1405, "artist_id": 74, "title": "10 Days in China", "artist_name": "Wham!",
+                  "release_date": "2026-12-04", "album_type": "EP"}],
+    "ripping": {"active": True, "stations": [{"id": 1, "name": "X1 Carbon", "online": True, "outdated": False, "progress": 40,
+                                              "job": {"id": 25, "state": "ripping", "message": "track 5", "album_id": 1367}}]},
+}
+
+
+def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
+    aioclient_mock.get(f"{URL}/api/v1/system/status", status=status,
+                       json={"appName": "Audarr", "instanceName": "Audarr", "version": "0.9.4"})
+    aioclient_mock.get(f"{URL}/api/v1/summary", json=summary)
+    aioclient_mock.get(f"{URL}/api/v1/notification", json=[])
+    aioclient_mock.post(f"{URL}/api/v1/notification", json={"id": 1})
+    aioclient_mock.get(f"{URL}/api/v1/wanted/missing", json={"records": [
+        {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "release_date": "2010-09-27", "album_type": "Album"}], "total": 1})
+    aioclient_mock.post(f"{URL}/api/v1/command", json={"id": 99, "status": "queued"})
+    aioclient_mock.get("https://api.github.com/repos/apristel/audarr/releases/latest",
+                       json={"tag_name": "v0.9.5", "body": "notes", "html_url": "https://github.com/apristel/audarr/releases/tag/v0.9.5"})
+
+
+async def setup(hass, aioclient_mock):
+    mock_audarr(aioclient_mock)
+    entry = MockConfigEntry(domain=DOMAIN, title="Audarr", data={CONF_URL: URL, CONF_API_KEY: "k"}, unique_id=URL)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_config_flow(hass: HomeAssistant, aioclient_mock) -> None:
+    mock_audarr(aioclient_mock)
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert r["type"] is FlowResultType.FORM
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_URL: "audarr.test:8690", CONF_API_KEY: "k"})
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    assert r["data"][CONF_URL] == URL
+
+
+async def test_config_flow_bad_key(hass: HomeAssistant, aioclient_mock) -> None:
+    mock_audarr(aioclient_mock, status=401)
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_URL: URL, CONF_API_KEY: "nope"})
+    assert r["type"] is FlowResultType.FORM and r["errors"] == {"base": "invalid_auth"}
+
+
+async def test_entities(hass: HomeAssistant, aioclient_mock) -> None:
+    await setup(hass, aioclient_mock)
+    st = lambda e: hass.states.get(e)
+    assert st("sensor.audarr_artists").state == "73"
+    assert st("sensor.audarr_missing_albums").state == "295"
+    assert float(st("sensor.audarr_library_size").state) > 300
+    assert st("sensor.audarr_downloading").attributes["items"][0]["progress"] == 42.5
+    assert st("sensor.audarr_last_added").state == "Beyoncé – BEYONCÉ"
+    assert st("sensor.audarr_next_release").state == "2026-12-04"
+    assert st("sensor.audarr_cd_ripping").state == "ripping"
+    assert st("sensor.audarr_tracks").state == "9972"
+    assert st("binary_sensor.audarr_problem").state == "on"
+    assert st("binary_sensor.audarr_ripping").state == "on"
+    assert st("button.audarr_search_all_missing") is not None
+    assert st("calendar.audarr_releases") is not None
+    assert st("todo.audarr_wanted_albums").state == "1"
+    assert st("update.audarr").attributes["latest_version"] == "0.9.5"
+    assert st("update.audarr").state == "on"
+
+
+async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_mock, hass_client, hass_ws_client) -> None:
+    entry = await setup(hass, aioclient_mock)
+    await hass.services.async_call(DOMAIN, "run_command", {"command": "RssSync"}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": "button.audarr_search_all_missing"}, blocking=True)
+    posted = [c for c in aioclient_mock.mock_calls if c[0] == "POST" and str(c[1]).endswith("/command")]
+    assert [c[2]["name"] for c in posted] == ["RssSync", "MissingAlbumSearch"]
+    # Audarr's webhook was registered once, pointing at this HA
+    created = [c for c in aioclient_mock.mock_calls if c[0] == "POST" and str(c[1]).endswith("/notification")]
+    assert len(created) == 1 and "/api/webhook/" in created[0][2]["settings"]["url"]
+    # an import pushed by Audarr becomes an HA event
+    events = async_capture_events(hass, "audarr_import")
+    client = await hass_client()
+    r = await client.post(f"/api/webhook/{entry.runtime_data.webhook_id}", json={
+        "eventType": "import", "artist": {"id": 4, "name": "Beyoncé"}, "album": {"id": 29, "title": "BEYONCÉ", "year": "2013"}})
+    assert r.status == 200
+    await hass.async_block_till_done()
+    assert events and events[0].data["album"] == "BEYONCÉ" and events[0].data["artist_id"] == 4
+    # the card's websocket feed
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "audarr/summary"})
+    msg = await ws.receive_json()
+    assert msg["success"] and msg["result"]["library"]["artists"] == 73 and msg["result"]["entry_id"] == entry.entry_id
+
+
+async def test_unload(hass: HomeAssistant, aioclient_mock) -> None:
+    entry = await setup(hass, aioclient_mock)
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -1,0 +1,25 @@
+{
+  "domain": "audarr",
+  "name": "Audarr",
+  "codeowners": [
+    "@apristel"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http",
+    "webhook",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/apristel/ha-audarr",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/apristel/ha-audarr/issues",
+  "loggers": [
+    "custom_components.audarr"
+  ],
+  "requirements": [],
+  "version": "0.1.0",
+  "after_dependencies": [
+    "frontend"
+  ]
+}
