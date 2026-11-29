@@ -28,7 +28,7 @@ from .coordinator import AudarrCoordinator
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 
 @dataclass
@@ -51,6 +51,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")          # the card is available without adding a resource
     hass.http.register_view(AudarrCoverView())
     websocket_api.async_register_command(hass, ws_summary)
+    websocket_api.async_register_command(hass, ws_wanted)
     _register_services(hass)
     return True
 
@@ -130,6 +131,26 @@ async def ws_summary(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     data = dict(entry.runtime_data.coordinator.data or {})
     data.update(entry_id=entry.entry_id, url=entry.data[CONF_URL])
     connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "audarr/wanted", vol.Optional("entry_id"): str,
+                                  vol.Optional("limit", default=48): vol.All(int, vol.Range(min=1, max=500))})
+@websocket_api.async_response
+async def ws_wanted(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Missing albums for the card's Wanted section (with ids for covers and one-tap search)."""
+    entry = _entry(hass, msg.get("entry_id"))
+    if not entry:
+        connection.send_error(msg["id"], "not_found", "No Audarr is set up")
+        return
+    try:
+        rows = await entry.runtime_data.client.wanted(msg["limit"])
+    except AudarrError as e:
+        connection.send_error(msg["id"], "audarr_error", str(e))
+        return
+    total = (entry.runtime_data.coordinator.data or {}).get("library", {}).get("missing")
+    connection.send_result(msg["id"], {"total": total, "albums": [
+        {k: a.get(k) for k in ("id", "title", "artist_name", "artist_id", "release_date", "album_type", "last_search")}
+        for a in rows or []]})
 
 
 class AudarrCoverView(HomeAssistantView):

@@ -1,8 +1,9 @@
 /* Audarr card for Home Assistant — https://github.com/apristel/ha-audarr (by apristel, GPL-3.0)
    Library at a glance, live downloads with covers, CD rips, recently added, upcoming releases and quick actions.
    Data comes from the Audarr integration over HA's websocket; covers through HA's own login (no API key in the browser). */
-const CARD_VERSION = '0.1.1';
-const SECTIONS = ['stats', 'downloads', 'ripping', 'recent', 'upcoming', 'actions'];
+const CARD_VERSION = '0.1.2';
+const SECTIONS = ['header', 'stats', 'downloads', 'ripping', 'recent', 'upcoming', 'wanted', 'actions'];
+const OFF_BY_DEFAULT = ['wanted'];          // a big grid: opt-in (or its own card)
 
 class AudarrCard extends HTMLElement {
   static getStubConfig() { return { type: 'custom:audarr-card' }; }
@@ -14,16 +15,20 @@ class AudarrCard extends HTMLElement {
         { name: 'entry_id', selector: { config_entry: { integration: 'audarr' } } },
         { type: 'grid', name: '', schema: SECTIONS.map(s => ({ name: 'show_' + s, selector: { boolean: {} } })) },
         { name: 'recent_count', selector: { number: { min: 3, max: 12, mode: 'box' } } },
+        { name: 'wanted_count', selector: { number: { min: 6, max: 120, mode: 'box' } } },
       ],
       computeLabel: s => ({ title: 'Title', entry_id: 'Audarr', recent_count: 'Recently added (how many)',
         show_stats: 'Library numbers', show_downloads: 'Downloads', show_ripping: 'CD ripping', show_recent: 'Recently added',
-        show_upcoming: 'Upcoming releases', show_actions: 'Action buttons' }[s.name] || s.name),
+        show_upcoming: 'Upcoming releases', show_actions: 'Action buttons', show_header: 'Header',
+        show_wanted: 'Wanted albums (covers)', wanted_count: 'Wanted albums shown at first' }[s.name] || s.name),
     };
   }
 
   setConfig(config) {
-    this._config = Object.assign({ recent_count: 8 }, config || {});
-    SECTIONS.forEach(s => { if (this._config['show_' + s] === undefined) this._config['show_' + s] = true; });
+    this._config = Object.assign({ recent_count: 8, wanted_count: 24 }, config || {});
+    SECTIONS.forEach(s => { if (this._config['show_' + s] === undefined) this._config['show_' + s] = !OFF_BY_DEFAULT.includes(s); });
+    this._wantedLimit = this._config.wanted_count;
+    this._searching = this._searching || new Set();
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._render();
   }
@@ -60,6 +65,10 @@ class AudarrCard extends HTMLElement {
       const msg = { type: 'audarr/summary' };
       if (this._config.entry_id) msg.entry_id = this._config.entry_id;
       this._data = await this._hass.connection.sendMessagePromise(msg);
+      if (this._config.show_wanted) {
+        this._wanted = await this._hass.connection.sendMessagePromise(Object.assign({ type: 'audarr/wanted', limit: this._wantedLimit },
+          this._config.entry_id ? { entry_id: this._config.entry_id } : {}));
+      }
       this._err = null;
     } catch (e) {
       this._err = e && e.message ? e.message : 'Audarr is not reachable';
@@ -92,6 +101,13 @@ class AudarrCard extends HTMLElement {
     } catch (e) { this._toast('Audarr: ' + (e.message || e)); }
   }
 
+  async _searchAlbum(id, label) {
+    try {
+      await this._hass.callService('audarr', 'search_album', Object.assign({ album_id: [Number(id)] }, this._config.entry_id ? { config_entry_id: this._config.entry_id } : {}));
+      this._searching.add(String(id)); this._toast('Searching for ' + label); this._render();
+    } catch (e) { this._toast('Audarr: ' + (e.message || e)); }
+  }
+
   _toast(message) {
     this.dispatchEvent(new CustomEvent('hass-notification', { detail: { message }, bubbles: true, composed: true }));
   }
@@ -107,7 +123,7 @@ class AudarrCard extends HTMLElement {
     else if (!d) body = '<div class="msg">Loading…</div>';
     else {
       const L = d.library || {}, health = d.health || [];
-      body += `<div class="head">
+      if (c.show_header) body += `<div class="head">
           <div class="brand"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#19b37a"/><circle cx="32" cy="32" r="19" fill="none" stroke="#0b5e41" stroke-width="3"/><path d="M20 46 32 14l12 32" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="34" r="3.5" fill="#0b5e41"/></svg>
             <div><div class="t">${esc(c.title || d.instance || 'Audarr')}</div><div class="v">v${esc(d.version)}</div></div></div>
           <div class="chips">${d.healthy ? '<span class="chip ok">● All good</span>' : `<span class="chip warn" title="${esc(health.map(h => h.message).join('\n'))}">● ${health.length} issue${health.length === 1 ? '' : 's'}</span>`}
@@ -139,6 +155,18 @@ class AudarrCard extends HTMLElement {
           const dt = new Date(x.release_date + 'T12:00:00');
           return `<div class="up" data-open="#/artist/${x.artist_id}"><div class="date"><b>${dt.getDate()}</b><span>${dt.toLocaleString(undefined, { month: 'short' })}</span></div>
             <div class="info"><div class="n">${esc(x.title)}</div><div class="s">${esc(x.artist_name)} · ${esc(x.album_type || 'Album')}</div></div></div>`; }).join('') + '</div>';
+      const W = this._wanted;
+      if (c.show_wanted && W) {
+        body += `<div class="sec"><div class="h">Wanted${W.total ? ' · ' + num(W.total) : ''}</div>` + (!W.albums.length ? '<div class="msg">Nothing missing — every monitored album is in the library.</div>' :
+          `<div class="wgrid">` + W.albums.map(x => {
+            const y = (x.release_date || '').slice(0, 4), on = this._searching.has(String(x.id)), img = this._cover('album', x.id);
+            return `<div class="alb" title="${esc(x.artist_name)} – ${esc(x.title)}" data-open="#/artist/${x.artist_id}">
+              <div class="cv big" style="${img ? `background-image:url(${img})` : ''}">${img ? '' : `<span class="ph">${esc((x.title || '?').slice(0, 1))}</span>`}
+                <button class="srch ${on ? 'on' : ''}" title="Search for it now" data-search="${x.id}" data-label="${esc(x.title)}">${on ? '…' : '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'}</button>
+                ${x.album_type && x.album_type !== 'Album' ? `<span class="tag">${esc(x.album_type)}</span>` : ''}</div>
+              <div class="n">${esc(x.title)}</div><div class="s">${esc(x.artist_name)}${y ? ' · ' + y : ''}</div></div>`; }).join('') + '</div>' +
+          (W.total > W.albums.length ? `<button class="more" data-more="1">Show more (${num(W.total - W.albums.length)} left)</button>` : '')) + '</div>';
+      }
       if (c.show_actions) body += `<div class="acts">
           <button data-cmd="MissingAlbumSearch" data-label="Search all missing">Search missing</button>
           <button data-cmd="RssSync" data-label="RSS sync">RSS sync</button>
@@ -147,6 +175,8 @@ class AudarrCard extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${AudarrCard.css}</style><ha-card>${body}<div class="sig">Audarr · by apristel</div></ha-card>`;
     this.shadowRoot.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => this._open(el.dataset.open)));
     this.shadowRoot.querySelectorAll('[data-cmd]').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); this._action(el.dataset.cmd, el.dataset.label); }));
+    this.shadowRoot.querySelectorAll('[data-search]').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); this._searchAlbum(el.dataset.search, el.dataset.label); }));
+    this.shadowRoot.querySelectorAll('[data-more]').forEach(el => el.addEventListener('click', () => { this._wantedLimit += this._config.wanted_count; this._load(); }));
   }
 }
 
@@ -185,6 +215,16 @@ AudarrCard.css = `
   .acts button { flex: 1 1 auto; font: inherit; font-size: 13px; font-weight: 600; padding: 9px 12px; border-radius: 10px; cursor: pointer;
     border: 1px solid var(--line); background: transparent; color: var(--fg); }
   .acts button:hover { border-color: var(--ac); } .acts button.primary { background: var(--ac); border-color: var(--ac); color: #fff; }
+  .wgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px 10px; }
+  .wgrid .cv.big { box-shadow: 0 4px 12px rgba(0,0,0,.22); }
+  .ph { position: absolute; inset: 0; display: grid; place-items: center; font-size: 30px; font-weight: 700; color: var(--mut); opacity: .5; }
+  .srch { position: absolute; right: 6px; bottom: 6px; width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
+    background: rgba(0,0,0,.55); color: #fff; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); font-weight: 700; transition: background .15s, transform .1s; }
+  .srch svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.4; }
+  .srch:hover { background: var(--ac); } .srch:active { transform: scale(.92); } .srch.on { background: var(--ac); }
+  .more { margin-top: 12px; width: 100%; font: inherit; font-size: 13px; font-weight: 600; padding: 9px; border-radius: 10px; cursor: pointer;
+    border: 1px dashed var(--line); background: transparent; color: var(--mut); }
+  .more:hover { color: var(--fg); border-color: var(--ac); }
   .sig { margin-top: 12px; text-align: right; font-size: 10.5px; color: var(--mut); opacity: .55; }
   @media (max-width: 500px) { .stats { grid-template-columns: repeat(6, 1fr); } .stats > div { grid-column: span 2; } .stats > div:nth-child(n+4) { grid-column: span 3; } }
 `;

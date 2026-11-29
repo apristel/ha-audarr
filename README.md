@@ -46,6 +46,21 @@ show_upcoming: false
 recent_count: 6
 ```
 
+**Wanted albums with covers:** a second card showing only that section, with a 🔍 on each cover to search for it now:
+
+```yaml
+type: custom:audarr-card
+show_header: false
+show_stats: false
+show_downloads: false
+show_ripping: false
+show_recent: false
+show_upcoming: false
+show_actions: false
+show_wanted: true
+wanted_count: 24
+```
+
 Needs Audarr **0.9.4 or newer** (for the one-call summary and richer events).
 
 ## Automation ideas

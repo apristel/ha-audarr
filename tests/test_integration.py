@@ -108,6 +108,11 @@ async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_
     await ws.send_json({"id": 1, "type": "audarr/summary"})
     msg = await ws.receive_json()
     assert msg["success"] and msg["result"]["library"]["artists"] == 73 and msg["result"]["entry_id"] == entry.entry_id
+    await ws.send_json({"id": 2, "type": "audarr/wanted", "limit": 10})
+    msg = await ws.receive_json()
+    assert msg["success"] and msg["result"]["total"] == 295
+    assert msg["result"]["albums"][0] == {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "artist_id": None,
+                                          "release_date": "2010-09-27", "album_type": "Album", "last_search": None}
 
 
 async def test_unload(hass: HomeAssistant, aioclient_mock) -> None:
