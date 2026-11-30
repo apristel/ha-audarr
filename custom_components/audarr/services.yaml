@@ -41,7 +41,7 @@ run_command:
   fields:
     command:
       required: true
-      selector: {select: {options: [RssSync, MissingAlbumSearch, RefreshAllArtists, RescanLibrary, Backup, Housekeeping, CheckDownloads, OrganizeAll], translation_key: command}}
+      selector: {select: {options: [rss_sync, missing_album_search, refresh_all_artists, rescan_library, backup, housekeeping, check_downloads, organize_all], translation_key: command}}
     config_entry_id: *entry
 get_summary:
   fields:

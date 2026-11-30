@@ -1,6 +1,9 @@
 {
   "domain": "audarr",
   "name": "Audarr",
+  "after_dependencies": [
+    "frontend"
+  ],
   "codeowners": [
     "@apristel"
   ],
@@ -18,8 +21,5 @@
     "custom_components.audarr"
   ],
   "requirements": [],
-  "version": "0.1.4",
-  "after_dependencies": [
-    "frontend"
-  ]
+  "version": "0.1.5"
 }

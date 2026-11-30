@@ -28,7 +28,7 @@ from .coordinator import AudarrCoordinator
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 
 
 @dataclass
@@ -333,7 +333,8 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def run_command(call: ServiceCall) -> None:
         c, entry = _client(hass, call)
-        await run(c.command(call.data["command"]))
+        cmd = call.data["command"]
+        await run(c.command(COMMANDS.get(cmd, cmd)))      # also takes Audarr's own names (RssSync…), as 0.1.x did
         await entry.runtime_data.coordinator.async_request_refresh()
 
     async def get_summary(call: ServiceCall) -> ServiceResponse:
@@ -362,5 +363,5 @@ def _register_services(hass: HomeAssistant) -> None:
                                                                     vol.Optional("blocklist", default=True): cv.boolean}))
     reg(DOMAIN, "import_anyway", import_anyway, vol.Schema({**ENTRY, vol.Required("queue_id"): vol.Coerce(int)}),
         supports_response=SupportsResponse.OPTIONAL)
-    reg(DOMAIN, "run_command", run_command, vol.Schema({**ENTRY, vol.Required("command"): vol.In(COMMANDS)}))
+    reg(DOMAIN, "run_command", run_command, vol.Schema({**ENTRY, vol.Required("command"): vol.In([*COMMANDS, *COMMANDS.values()])}))
     reg(DOMAIN, "get_summary", get_summary, vol.Schema(ENTRY), supports_response=SupportsResponse.ONLY)

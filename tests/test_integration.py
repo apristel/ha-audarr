@@ -104,7 +104,7 @@ async def test_entities(hass: HomeAssistant, aioclient_mock) -> None:
 
 async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_mock, hass_client, hass_ws_client) -> None:
     entry = await setup(hass, aioclient_mock)
-    await hass.services.async_call(DOMAIN, "run_command", {"command": "RssSync"}, blocking=True)
+    await hass.services.async_call(DOMAIN, "run_command", {"command": "rss_sync"}, blocking=True)
     await hass.services.async_call("button", "press", {"entity_id": "button.audarr_search_all_missing"}, blocking=True)
     posted = [c for c in aioclient_mock.mock_calls if c[0] == "POST" and str(c[1]).endswith("/command")]
     assert [c[2]["name"] for c in posted] == ["RssSync", "MissingAlbumSearch"]

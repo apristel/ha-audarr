@@ -1,7 +1,7 @@
 /* Audarr card for Home Assistant — https://github.com/apristel/ha-audarr (by apristel, GPL-3.0)
    Library at a glance, live downloads with covers, CD rips, recently added, upcoming releases and quick actions.
    Data comes from the Audarr integration over HA's websocket; covers through HA's own login (no API key in the browser). */
-const CARD_VERSION = '0.1.4';
+const CARD_VERSION = '0.1.5';
 const SECTIONS = ['header', 'stats', 'downloads', 'ripping', 'recent', 'upcoming', 'wanted', 'artists', 'actions'];
 const OFF_BY_DEFAULT = ['wanted', 'artists'];          // a big grid: opt-in (or its own card)
 

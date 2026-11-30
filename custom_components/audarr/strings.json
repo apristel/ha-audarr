@@ -160,14 +160,14 @@
     },
     "command": {
       "options": {
-        "RssSync": "RSS sync",
-        "MissingAlbumSearch": "Search all missing",
-        "RefreshAllArtists": "Refresh all artists",
-        "RescanLibrary": "Rescan library",
-        "Backup": "Back up",
-        "Housekeeping": "Housekeeping",
-        "CheckDownloads": "Check downloads",
-        "OrganizeAll": "Organize whole library"
+        "rss_sync": "RSS sync",
+        "missing_album_search": "Search all missing",
+        "refresh_all_artists": "Refresh all artists",
+        "rescan_library": "Rescan library",
+        "backup": "Back up",
+        "housekeeping": "Housekeeping",
+        "check_downloads": "Check downloads",
+        "organize_all": "Organize whole library"
       }
     }
   },
