@@ -1,7 +1,12 @@
 /* Audarr card for Home Assistant — https://github.com/apristel/ha-audarr (by apristel, GPL-3.0)
    Library at a glance, live downloads with covers, CD rips, recently added, upcoming releases and quick actions.
    Data comes from the Audarr integration over HA's websocket; covers through HA's own login (no API key in the browser). */
-const CARD_VERSION = '0.1.6';
+const CARD_VERSION = '0.1.7';
+const LISTS = {           // pop-up lists: the card's own tiles and chips, and dashboard tiles (tap_action fire-dom-event, audarr: <kind>)
+  missing: { t: 'Missing albums', open: '#/wanted/missing' }, cutoff: { t: 'Upgrades wanted', open: '#/wanted/cutoff' },
+  mismatch: { t: 'Wrong files', open: '#/wanted/mismatch' }, queue: { t: 'Downloads', open: '#/activity/queue' },
+  health: { t: 'Health', open: '#/system/status' }, recent: { t: 'Recently added', open: '#/activity/history' },
+  upcoming: { t: 'Coming up', open: '#/calendar' } };
 const SECTIONS = ['header', 'stats', 'downloads', 'ripping', 'recent', 'upcoming', 'wanted', 'artists', 'actions'];
 const OFF_BY_DEFAULT = ['wanted', 'artists'];          // a big grid: opt-in (or its own card)
 
@@ -42,9 +47,27 @@ class AudarrCard extends HTMLElement {
   getCardSize() { return 8; }
   getGridOptions() { return { columns: 12, min_columns: 6, rows: 'auto' }; }
 
-  connectedCallback() { if (this._hass && !this._timer) this._start(); }
+  connectedCallback() {
+    if (this._hass && !this._timer) this._start();
+    if (!this._onAction) {
+      this._onAction = e => {          // one card answers even when a dashboard has several
+        const a = e.detail && e.detail.audarr;
+        if (!a || AudarrCard._lastAction === e || !this.isConnected) return;
+        AudarrCard._lastAction = e;
+        this._openFromAction(typeof a === 'string' ? a : a.open);
+      };
+      window.addEventListener('ll-custom', this._onAction);
+    }
+  }
+
+  _openFromAction(k) {
+    if (k === 'browse') this._browse();
+    else if (k === 'add') this._push({ view: 'add' });
+    else if (LISTS[k]) this._push({ view: 'list', kind: k });
+  }
   disconnectedCallback() {
     clearInterval(this._timer); this._timer = null;
+    if (this._onAction) { window.removeEventListener('ll-custom', this._onAction); this._onAction = null; }
     if (this._onKey) window.removeEventListener('keydown', this._onKey);
     this._main = null; this._pop = null;
     (this._unsubs || []).forEach(u => { try { u(); } catch (e) { /* gone */ } });
@@ -73,6 +96,8 @@ class AudarrCard extends HTMLElement {
       }
       if (this._config.show_artists && (!this._artists || Date.now() - this._artistsAt > 60000)) await this._loadArtists();
       this._err = null;
+      const top = this._pop && this._pop[this._pop.length - 1];
+      if (top && top.view === 'list' && ['queue', 'health', 'recent', 'upcoming'].includes(top.kind)) { top.data = this._listFromSummary(top.kind); this._renderPop(); }
     } catch (e) {
       this._err = e && e.message ? e.message : 'Audarr is not reachable';
     }
@@ -187,6 +212,15 @@ class AudarrCard extends HTMLElement {
     try {
       if (v.view === 'artists') { await this._loadArtists(); v.data = this._artists; }
       else if (v.view === 'add') v.data = v.data || {};
+      else if (v.view === 'list') {
+        if (['missing', 'cutoff', 'mismatch'].includes(v.kind)) {
+          v.limit = v.limit || 50;
+          v.data = await this._ws('audarr/wanted', { kind: v.kind, limit: v.limit });
+        } else {
+          if (!this._data) await this._load();
+          v.data = this._listFromSummary(v.kind);
+        }
+      }
       else if (v.view === 'addform') v.data = await this._ws('audarr/add_options');
       else if (v.view === 'artist') {
         v.data = await this._ws('audarr/artist', { artist_id: v.id });
@@ -197,6 +231,46 @@ class AudarrCard extends HTMLElement {
       else v.data = await this._ws('audarr/album', { album_id: v.id });
     } catch (e) { v.err = (e && e.message) || 'Audarr did not answer'; }
     if (this._pop && this._pop[this._pop.length - 1] === v) this._renderPop();
+  }
+
+  _listFromSummary(kind) {
+    const d = this._data || {};
+    if (kind === 'queue') return { rows: d.queue || [] };
+    if (kind === 'health') return { rows: d.health || [] };
+    if (kind === 'recent') return { rows: d.recent || [] };
+    return { rows: d.upcoming || [] };
+  }
+
+  _listHtml(v, esc) {
+    const d = v.data, k = v.kind, cv = id => `<div class="cv ls" ${this._cvAttr('album', id)}></div>`;
+    const yr = x => (x || '').slice(0, 4);
+    const srch = (x) => `<button class="srch sm ${this._searching.has(String(x.id)) ? 'on' : ''}" title="Search for it now" data-lsearch="${x.id}" data-label="${esc(x.title)}">${this._searching.has(String(x.id)) ? '…' : '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'}</button>`;
+    const row = (id, title, sub, right, extra) => `<div class="lrow" ${id ? `data-album="${id}"` : ''}>${cv(id)}<div class="info"><div class="n">${esc(title)}</div><div class="s">${sub}</div>${extra || ''}</div>${right || ''}</div>`;
+    const empty = { missing: 'Nothing missing: every monitored album is in the library.', cutoff: 'No upgrades wanted: everything meets its quality profile.',
+      mismatch: 'No wrong files.', queue: 'Nothing downloading right now.', health: 'All good: no health issues.', recent: 'Nothing added yet.', upcoming: 'No releases coming up.' }[k];
+    if (['missing', 'cutoff', 'mismatch'].includes(k)) {
+      const al = d.albums || [];
+      if (!al.length) return `<div class="msg">${empty}</div>`;
+      return `<div class="lcount">${Number(d.total || al.length).toLocaleString()} album${d.total === 1 ? '' : 's'}</div>` + al.map(x => {
+        const sub = [esc(x.artist_name), yr(x.release_date), esc(x.album_type && x.album_type !== 'Album' ? x.album_type : '')].filter(Boolean).join(' · ');
+        const extra = k === 'cutoff' ? `<div class="s q">${esc(x.quality_title || 'unknown')} → wants ${esc(x.wanted_profile || 'better')}</div>`
+          : k === 'mismatch' ? `<div class="s q">files don't match the tracklist${x.track_count ? ` (${x.tracks_have || 0}/${x.track_count} tracks)` : ''}</div>`
+          : x.last_search ? `<div class="s">last searched ${new Date(x.last_search * 1000).toLocaleDateString()}</div>` : '';
+        return row(x.id, x.title, sub, k === 'mismatch' ? '' : srch(x), extra);
+      }).join('') + (d.total > al.length ? `<button class="more" data-lmore="1">Show more (${(d.total - al.length).toLocaleString()} left)</button>` : '');
+    }
+    const rows = (d && d.rows) || [];
+    if (!rows.length) return `<div class="msg">${empty}</div>`;
+    if (k === 'health') return rows.map(h => `<div class="hrow ${esc(h.type)}"><span class="dot"></span><div class="info"><div class="n wrap">${esc(h.message)}</div><div class="s">${esc(h.source || '')}${h.type ? ' · ' + esc(h.type) : ''}</div></div></div>`).join('');
+    if (k === 'queue') return rows.map(x => {
+      const p = Math.max(0, Math.min(100, x.progress || (x.status === 'importing' ? 100 : 0)));
+      const st = x.status === 'downloading' ? `${x.progress != null ? Math.round(x.progress) + '%' : 'downloading'}${x.eta ? ' · ' + esc(x.eta) : ''}` : esc(x.status);
+      return row(x.album_id, x.album_title, `${esc(x.artist_name)} · ${st}${x.quality_title ? ' · ' + esc(x.quality_title) : ''}`, '',
+        `${['downloading', 'queued', 'importing'].includes(x.status) ? `<div class="bar"><i style="width:${Math.max(2, p)}%"></i></div>` : ''}` +
+        `${x.status_message ? `<div class="s q wrap">${esc(x.status_message)}</div>` : ''}<div class="s rel">${esc(x.title || '')}</div>`);
+    }).join('');
+    if (k === 'recent') return rows.map(x => row(x.album_id, x.album, `${esc(x.artist)}${x.year ? ' · ' + esc(x.year) : ''} · ${x.event === 'ripped' ? 'CD rip' : 'imported'} ${x.date ? new Date(x.date * 1000).toLocaleDateString() : ''}${x.quality ? ' · ' + esc(String(x.quality).toUpperCase()) : ''}`)).join('');
+    return rows.map(x => row(x.id, x.title, `${esc(x.artist_name)} · ${esc(x.album_type || 'Album')} · ${new Date(x.release_date + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}`)).join('');
   }
 
   _lookupLine(a) {
@@ -273,13 +347,18 @@ class AudarrCard extends HTMLElement {
     const v = P[P.length - 1], esc = s => this._esc(s), d = v.data;
     const dur = sec => { const t = Math.round(sec || 0); return t ? Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0') : ''; };
     const size = n => { n = Number(n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i < 3 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i]; };
-    const crumb = { artists: 'Artists', artist: 'Artist', album: 'Album', add: 'Add artist', addform: 'Add artist' }[v.view];
+    const crumb = v.view === 'list' ? (LISTS[v.kind] || {}).t : { artists: 'Artists', artist: 'Artist', album: 'Album', add: 'Add artist', addform: 'Add artist' }[v.view];
     const pv = P[P.length - 2];
-    let top = `<div class="pbar">${pv ? `<button class="back" data-back="1">‹ ${esc({ artists: 'Artists', artist: (pv.data || {}).name || 'Artist', album: 'Album', add: 'Search', addform: 'Add artist' }[pv.view])}</button>` : `<span class="crumb">${crumb}</span>`}`;
+    let top = `<div class="pbar">${pv ? `<button class="back" data-back="1">‹ ${esc({ artists: 'Artists', artist: (pv.data || {}).name || 'Artist', album: 'Album', add: 'Search', addform: 'Add artist', list: (LISTS[pv.kind] || {}).t }[pv.view])}</button>` : `<span class="crumb">${crumb}</span>`}`;
     let main = '', foot = '';
     if (v.err) main = `<div class="msg err">${esc(v.err)}</div>`;
     else if (!d) main = '<div class="msg">Loading…</div>';
-    else if (v.view === 'add') {
+    else if (v.view === 'list') {
+      top = top.replace(`<span class="crumb">${crumb}</span>`, `<span class="crumb">${esc(LISTS[v.kind].t)}</span>`);
+      main = this._listHtml(v, esc);
+      foot = `<div class="acts">${v.kind === 'missing' && (d.albums || []).length ? '<button data-lcmd="missing_album_search" data-label="Search all missing">Search all missing</button>' : ''}
+          <button class="primary" data-popen="${LISTS[v.kind].open}">Open in Audarr</button></div>`;
+    } else if (v.view === 'add') {
       top += `<input class="pfind" type="search" placeholder="Search for an artist to add…" value="${esc(v.q || '')}" enterkeyhint="search">`;
       main = '<div class="results"></div>';
     } else if (v.view === 'addform') {
@@ -341,7 +420,9 @@ class AudarrCard extends HTMLElement {
           <button class="primary" data-popen="#/artist/${a.artist_id}">Open in Audarr</button></div>`;
     }
     top += `<button class="x" title="Close" data-close="1">✕</button></div>`;
+    const oldBody = el.querySelector('.body'), keep = this._shown === v && oldBody ? oldBody.scrollTop : null;
     el.innerHTML = `<div class="sheet v-${v.view}" role="dialog" aria-modal="true">${top}<div class="body">${main}</div>${foot}</div>`;
+    this._shown = v;
     el.hidden = false;
     const body = el.querySelector('.body'), q = s => el.querySelector(s);
     el.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => this._closeAlbum()));
@@ -351,6 +432,9 @@ class AudarrCard extends HTMLElement {
     el.querySelectorAll('[data-ov]').forEach(b => b.addEventListener('click', () => b.classList.toggle('open')));
     if (q('[data-popen]')) q('[data-popen]').addEventListener('click', e => this._open(e.currentTarget.dataset.popen));
     if (q('[data-psearch]')) q('[data-psearch]').addEventListener('click', async () => { await this._searchAlbum(d.id, d.title); this._renderPop(); });
+    el.querySelectorAll('[data-lsearch]').forEach(b => b.addEventListener('click', async e => { e.stopPropagation(); await this._searchAlbum(b.dataset.lsearch, b.dataset.label); this._renderPop(); }));
+    el.querySelectorAll('[data-lmore]').forEach(b => b.addEventListener('click', () => { v.limit = Math.min(500, (v.limit || 50) + 100); this._fetchView(v); }));
+    el.querySelectorAll('[data-lcmd]').forEach(b => b.addEventListener('click', () => this._action(b.dataset.lcmd, b.dataset.label)));
     el.querySelectorAll('[data-addview]').forEach(b => b.addEventListener('click', () => this._push({ view: 'add' })));
     if (q('[data-doadd]')) q('[data-doadd]').addEventListener('click', () => this._doAdd(v));
     const fi = q('.pfind');
@@ -366,7 +450,7 @@ class AudarrCard extends HTMLElement {
       if (v.q) this._filterTiles(body, v.q);
       if (!v.scroll && window.matchMedia('(hover: hover)').matches) f.focus();
     }
-    body.scrollTop = v.scroll || 0;
+    body.scrollTop = keep != null ? keep : (v.scroll || 0);
     this._lazyCovers(body);
   }
 
@@ -388,13 +472,13 @@ class AudarrCard extends HTMLElement {
       if (c.show_header) body += `<div class="head">
           <div class="brand"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#19b37a"/><circle cx="32" cy="32" r="19" fill="none" stroke="#0b5e41" stroke-width="3"/><path d="M20 46 32 14l12 32" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="34" r="3.5" fill="#0b5e41"/></svg>
             <div><div class="t">${esc(c.title || d.instance || 'Audarr')}</div><div class="v">v${esc(d.version)}</div></div></div>
-          <div class="chips">${d.healthy ? '<span class="chip ok">● All good</span>' : `<span class="chip warn" title="${esc(health.map(h => h.message).join('\n'))}">● ${health.length} issue${health.length === 1 ? '' : 's'}</span>`}
-            ${L.blocked ? `<span class="chip bad" data-open="#/activity/queue">${L.blocked} blocked</span>` : ''}
-            ${d.downloading ? `<span class="chip blue">${d.downloading} downloading</span>` : ''}</div></div>`;
+          <div class="chips">${d.healthy ? '<span class="chip ok">● All good</span>' : `<span class="chip warn" data-list="health" title="${esc(health.map(h => h.message).join('\n'))}">● ${health.length} issue${health.length === 1 ? '' : 's'}</span>`}
+            ${L.blocked ? `<span class="chip bad" data-list="queue">${L.blocked} blocked</span>` : ''}
+            ${d.downloading ? `<span class="chip blue" data-list="queue">${d.downloading} downloading</span>` : ''}</div></div>`;
       if (c.show_stats) body += `<div class="stats">
           <div data-browse="1" title="Browse the library"><b>${num(L.artists)}</b><span>artists</span></div><div data-browse="1" title="Browse the library"><b>${num(L.albums)}</b><span>albums</span></div>
           <div><b>${num(L.files)}</b><span>tracks</span></div><div><b>${size(L.size)}</b><span>on disk</span></div>
-          <div class="${L.missing ? 'hl' : ''}" data-open="#/wanted/missing"><b>${num(L.missing)}</b><span>missing</span></div></div>`;
+          <div class="${L.missing ? 'hl' : ''}" data-list="missing" title="Missing albums"><b>${num(L.missing)}</b><span>missing</span></div></div>`;
       const q = (d.queue || []).filter(x => ['queued', 'downloading', 'importing', 'completed'].includes(x.status));
       if (c.show_downloads && q.length) body += `<div class="sec"><div class="h">Downloading</div>` + q.slice(0, 6).map(x => `
           <div class="dl" data-album="${x.album_id}"><div class="cv" style="${this._cover('album', x.album_id) ? `background-image:url(${this._cover('album', x.album_id)})` : ''}"></div>
@@ -458,6 +542,7 @@ class AudarrCard extends HTMLElement {
     this._main.querySelectorAll('[data-album]').forEach(el => el.addEventListener('click', () => this._openAlbum(el.dataset.album)));
     this._main.querySelectorAll('[data-artist]').forEach(el => el.addEventListener('click', () => this._openArtist(el.dataset.artist)));
     this._main.querySelectorAll('[data-browse]').forEach(el => el.addEventListener('click', () => this._browse()));
+    this._main.querySelectorAll('[data-list]').forEach(el => el.addEventListener('click', () => this._push({ view: 'list', kind: el.dataset.list })));
     this._main.querySelectorAll('[data-addartist]').forEach(el => el.addEventListener('click', () => this._push({ view: 'add' })));
     this._main.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => this._open(el.dataset.open)));
     this._main.querySelectorAll('[data-cmd]').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); this._action(el.dataset.cmd, el.dataset.label); }));
@@ -549,6 +634,17 @@ AudarrCard.css = `
   .bd { position: absolute; left: 6px; bottom: 6px; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 6px; color: #fff; background: rgba(0,0,0,.6); }
   .bd.ok { background: var(--ac); } .bd.part { background: #c98a22; } .bd.miss { background: rgba(226,87,76,.85); } .bd.dl { background: #3c8fdc; }
   .alb.off { opacity: .45; }
+  .lrow { display: flex; align-items: center; gap: 12px; padding: 9px 4px; border-bottom: 1px solid var(--line); cursor: pointer; border-radius: 8px; }
+  .lrow:hover { background: rgba(127,127,127,.06); }
+  .cv.ls { width: 52px; height: 52px; border-radius: 8px; }
+  .lrow .s.q { color: #e8a53a; } .s.wrap, .n.wrap { white-space: normal; } .lrow .s.rel { font-size: 11px; opacity: .7; }
+  .lcount { font-size: 12px; color: var(--mut); padding: 0 4px 6px; }
+  .srch.sm { position: static; width: 34px; height: 34px; flex: none; background: rgba(127,127,127,.18); color: var(--fg); }
+  .srch.sm:hover, .srch.sm.on { background: var(--ac); color: #fff; }
+  .hrow { display: flex; gap: 12px; align-items: flex-start; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  .hrow .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: none; background: #3c8fdc; }
+  .hrow.warning .dot { background: #e8a53a; } .hrow.error .dot { background: #e2574c; }
+  .chip[data-list] { cursor: pointer; } .stats [data-list] { cursor: pointer; } .stats [data-list]:hover { background: rgba(232,165,58,.12); }
   .addb { flex: none; border: 1px solid var(--ac); background: rgba(25,179,122,.12); color: var(--ac); font: inherit; font-size: 13px; font-weight: 700;
     padding: 7px 12px; border-radius: 10px; cursor: pointer; white-space: nowrap; } .addb:hover { background: var(--ac); color: #fff; }
   .pfind { flex: 1; min-width: 0; font: inherit; font-size: 15px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--ac);
@@ -570,7 +666,7 @@ AudarrCard.css = `
   .form .chk input { width: 18px; height: 18px; accent-color: var(--ac); }
   .form .msg { grid-column: 1 / -1; padding: 6px 0; }
   .acts button[disabled] { opacity: .6; cursor: default; }
-  .sheet.v-addform { height: auto; max-height: min(86vh, 820px); }
+  .sheet.v-addform, .sheet.v-list { height: auto; max-height: min(86vh, 820px); } .sheet.v-list .body { flex: 1 1 auto; }
   .pa[data-artist] { cursor: pointer; } .pa[data-artist]:hover { text-decoration: underline; }
   .stats [data-browse] { cursor: pointer; } .stats [data-browse]:hover { background: rgba(25,179,122,.12); }
   .trks { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 6px; }

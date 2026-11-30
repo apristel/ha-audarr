@@ -28,7 +28,7 @@ from .coordinator import AudarrCoordinator
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 
 
 @dataclass
@@ -141,23 +141,30 @@ async def ws_summary(hass: HomeAssistant, connection: websocket_api.ActiveConnec
 
 
 @websocket_api.websocket_command({vol.Required("type"): "audarr/wanted", vol.Optional("entry_id"): str,
+                                  vol.Optional("kind", default="missing"): vol.In(["missing", "cutoff", "mismatch"]),
                                   vol.Optional("limit", default=48): vol.All(int, vol.Range(min=1, max=500))})
 @websocket_api.async_response
 async def ws_wanted(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Missing albums for the card's Wanted section (with ids for covers and one-tap search)."""
+    """Missing albums, upgrades wanted (cutoff not met) or wrong files, for the card's lists (ids for covers and search)."""
     entry = _entry(hass, msg.get("entry_id"))
     if not entry:
         connection.send_error(msg["id"], "not_found", "No Audarr is set up")
         return
+    client = entry.runtime_data.client
     try:
-        rows = await entry.runtime_data.client.wanted(msg["limit"])
+        r = await client.request("GET", f"/wanted/{msg['kind']}", params={"pageSize": msg["limit"]})
+        profiles = await client.request("GET", "/qualityprofile") if msg["kind"] == "cutoff" else []
     except AudarrError as e:
         connection.send_error(msg["id"], "audarr_error", str(e))
         return
-    total = (entry.runtime_data.coordinator.data or {}).get("library", {}).get("missing")
-    connection.send_result(msg["id"], {"total": total, "albums": [
-        {k: a.get(k) for k in ("id", "title", "artist_name", "artist_id", "release_date", "album_type", "last_search")}
-        for a in rows or []]})
+    rows = r.get("records", []) if isinstance(r, dict) else (r or [])
+    total = r.get("total") if isinstance(r, dict) else len(rows)
+    # what it's waiting for: the profile's cutoff quality ("FLAC"), with the profile name for context
+    wants = {p.get("id"): f"{str(p.get('cutoff') or '').upper() or 'better'} ({p.get('name')})" for p in profiles or []}
+    keep = ("id", "title", "artist_name", "artist_id", "release_date", "album_type", "last_search", "quality_title",
+            "tracks_have", "track_count", "file_count", "monitored")
+    connection.send_result(msg["id"], {"kind": msg["kind"], "total": total, "albums": [
+        dict({k: a.get(k) for k in keep}, wanted_profile=wants.get(a.get("quality_profile_id"))) for a in rows]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "audarr/album", vol.Required("album_id"): int,

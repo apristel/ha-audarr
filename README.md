@@ -50,7 +50,7 @@
 | **Update** | Tells you when a new Audarr release is out |
 | **Events** | `audarr_grab`, `audarr_import`, `audarr_failure`, `audarr_rip`, pushed the moment they happen (the integration sets up Audarr's webhook for you) |
 | **Actions** | `audarr.search_artist` · `audarr.add_artist` · `audarr.search_album` · `audarr.monitor_album` · `audarr.monitor_artist_albums` · `audarr.remove_from_queue` · `audarr.import_anyway` · `audarr.run_command` · `audarr.get_summary` |
-| **Card** | `custom:audarr-card`: library numbers, live downloads with covers, CD rip progress, recently added, upcoming releases, one-tap actions. Tap any album for a pop-up with its track list (what you have, what's missing, file quality); tap **Browse library** (or the artists/albums numbers) to go through every artist › their albums › tracks. Optional inline grid of all artists (`show_artists: true`). **Add artist** searches MusicBrainz and adds one with your choice of folder, monitoring and profiles. Included and loaded automatically, with a visual editor |
+| **Card** | `custom:audarr-card`: library numbers, live downloads with covers, CD rip progress, recently added, upcoming releases, one-tap actions. Tap any album for a pop-up with its track list (what you have, what's missing, file quality); tap **Browse library** (or the artists/albums numbers) to go through every artist › their albums › tracks. Optional inline grid of all artists (`show_artists: true`). The missing number and the health/blocked/downloading chips open pop-up lists. **Add artist** searches MusicBrainz and adds one with your choice of folder, monitoring and profiles. Included and loaded automatically, with a visual editor |
 
 Covers load through Home Assistant's own login, so your Audarr API key never reaches the browser.
 
@@ -107,6 +107,21 @@ show_artists: true
 ```
 
 Needs Audarr **0.9.5 or newer** (for the one-call summary and richer events): [get Audarr](https://github.com/apristel/audarr#quick-start).
+
+**Pop-up lists from your own tiles.** The card's numbers and chips open pop-up lists (missing albums, upgrades
+wanted, downloads, health). Tiles elsewhere on the same dashboard can open them too, with a `fire-dom-event` tap action:
+
+```yaml
+type: tile
+entity: sensor.audarr_missing_albums
+tap_action:
+  action: fire-dom-event
+  audarr: missing      # missing · cutoff (upgrades wanted) · mismatch (wrong files) · queue · health · recent · upcoming · browse · add
+hold_action:
+  action: more-info    # long-press still shows the sensor's history
+```
+
+The dashboard needs an Audarr card on it (any section, any options) to show the pop-up.
 
 ## Automation ideas
 

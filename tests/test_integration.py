@@ -34,6 +34,8 @@ def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
     aioclient_mock.get(f"{URL}/api/v1/summary", json=summary)
     aioclient_mock.get(f"{URL}/api/v1/notification", json=[])
     aioclient_mock.post(f"{URL}/api/v1/notification", json={"id": 1})
+    aioclient_mock.get(f"{URL}/api/v1/wanted/cutoff", json={"records": [
+        {"id": 1427, "title": "The Best Of Wham", "artist_name": "Wham!", "quality_title": "MP3-VBR", "quality_profile_id": 5}], "total": 1})
     aioclient_mock.get(f"{URL}/api/v1/wanted/missing", json={"records": [
         {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "release_date": "2010-09-27", "album_type": "Album"}], "total": 1})
     aioclient_mock.post(f"{URL}/api/v1/command", json={"id": 99, "status": "queued"})
@@ -41,7 +43,7 @@ def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
         {"mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3", "name": "Royal Blood", "disambiguation": "Brighton UK two piece rock band",
          "type": "Group", "country": "GB", "score": 100, "begin": "2013", "in_library": None, "sort_name": "Royal Blood"}])
     aioclient_mock.get(f"{URL}/api/v1/rootfolder", json=[{"id": 1, "path": "/music", "free_space": 1}])
-    aioclient_mock.get(f"{URL}/api/v1/qualityprofile", json=[{"id": 1, "name": "Any", "items": []}, {"id": 5, "name": "Prefer Lossless"}])
+    aioclient_mock.get(f"{URL}/api/v1/qualityprofile", json=[{"id": 1, "name": "Any", "items": []}, {"id": 5, "name": "Prefer Lossless", "cutoff": "flac"}])
     aioclient_mock.get(f"{URL}/api/v1/metadataprofile", json=[{"id": 1, "name": "Studio Albums"}])
     aioclient_mock.post(f"{URL}/api/v1/artist", json={"id": 80, "name": "Royal Blood", "path": "/music/Royal Blood"})
     aioclient_mock.get(f"{URL}/api/v1/artist/4", json={"id": 4, "name": "Beyoncé", "sort_name": "Beyoncé", "overview": "Singer.",
@@ -134,41 +136,48 @@ async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_
     assert msg["success"] and msg["result"]["library"]["artists"] == 73 and msg["result"]["entry_id"] == entry.entry_id
     await ws.send_json({"id": 2, "type": "audarr/wanted", "limit": 10})
     msg = await ws.receive_json()
-    assert msg["success"] and msg["result"]["total"] == 295
-    assert msg["result"]["albums"][0] == {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "artist_id": None,
-                                          "release_date": "2010-09-27", "album_type": "Album", "last_search": None}
-    await ws.send_json({"id": 3, "type": "audarr/album", "album_id": 29})
+    assert msg["success"] and msg["result"]["total"] == 1 and msg["result"]["kind"] == "missing"
+    x = msg["result"]["albums"][0]
+    assert (x["id"], x["title"], x["artist_name"], x["release_date"]) == (128, "Clapton", "Eric Clapton", "2010-09-27")
+    await ws.send_json({"id": 20, "type": "audarr/wanted", "kind": "cutoff"})          # upgrades wanted, with the profile it wants
+    msg = await ws.receive_json()
+    assert msg["success"], msg
+    assert msg["result"]["albums"][0]["quality_title"] == "MP3-VBR"
+    assert msg["result"]["albums"][0]["wanted_profile"] == "FLAC (Prefer Lossless)"
+    await ws.send_json({"id": 21, "type": "audarr/wanted", "kind": "evil"})
+    assert not (await ws.receive_json())["success"]
+    await ws.send_json({"id": 33, "type": "audarr/album", "album_id": 29})
     msg = await ws.receive_json()
     assert msg["success"] and msg["result"]["title"] == "BEYONCÉ" and not msg["result"]["downloading"]
     t = msg["result"]["tracks"]
     assert [x["have"] for x in t] == [True, False] and t[0]["quality"] == "FLAC"
     assert "folder" not in msg["result"] and "file_path" not in t[0]        # no disk paths reach the browser
-    await ws.send_json({"id": 4, "type": "audarr/artists"})
+    await ws.send_json({"id": 34, "type": "audarr/artists"})
     msg = await ws.receive_json()
     assert msg["success"] and [a["name"] for a in msg["result"]["artists"]] == ["Beyoncé", "Eric Clapton"]   # by sort name
     assert "path" not in msg["result"]["artists"][0]
-    await ws.send_json({"id": 5, "type": "audarr/artist", "artist_id": 4})
+    await ws.send_json({"id": 35, "type": "audarr/artist", "artist_id": 4})
     msg = await ws.receive_json()
     r = msg["result"]
     assert msg["success"] and r["name"] == "Beyoncé" and r["album_count"] == 2 and r["albums_with_files"] == 1
     assert r["track_file_count"] == 14 and r["size_on_disk"] == 1000 and "path" not in r
     assert r["albums"][1]["downloading"] and not r["albums"][0]["downloading"]
     # add an artist from the card: search, choices (defaults = what the library already uses), add
-    await ws.send_json({"id": 6, "type": "audarr/lookup", "term": "royal blood"})
+    await ws.send_json({"id": 36, "type": "audarr/lookup", "term": "royal blood"})
     msg = await ws.receive_json()
     assert msg["success"] and msg["result"]["artists"][0]["country"] == "GB" and "sort_name" not in msg["result"]["artists"][0]
-    await ws.send_json({"id": 7, "type": "audarr/add_options"})
+    await ws.send_json({"id": 37, "type": "audarr/add_options"})
     msg = await ws.receive_json()
     assert msg["success"] and msg["result"]["defaults"]["quality_profile_id"] == 5
     assert msg["result"]["roots"] == [{"id": 1, "path": "/music"}]
-    await ws.send_json({"id": 8, "type": "audarr/add_artist", "mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3",
+    await ws.send_json({"id": 38, "type": "audarr/add_artist", "mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3",
                         "root_folder_id": 1, "quality_profile_id": 5, "metadata_profile_id": 1, "monitor": "future", "search": False})
     msg = await ws.receive_json()
     assert msg["success"] and msg["result"] == {"artist_id": 80, "name": "Royal Blood"}
     sent = [c[2] for c in aioclient_mock.mock_calls if c[0] == "POST" and str(c[1]).endswith("/api/v1/artist")][-1]
     assert sent == {"mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3", "root_folder_id": 1, "quality_profile_id": 5,
                     "metadata_profile_id": 1, "monitor": "future", "monitor_new": "all", "search": False}
-    await ws.send_json({"id": 9, "type": "audarr/add_artist", "mbid": "not-an-id", "root_folder_id": 1,
+    await ws.send_json({"id": 39, "type": "audarr/add_artist", "mbid": "not-an-id", "root_folder_id": 1,
                         "quality_profile_id": 5, "metadata_profile_id": 1})
     msg = await ws.receive_json()
     assert not msg["success"]                                              # bad input is refused before reaching Audarr
