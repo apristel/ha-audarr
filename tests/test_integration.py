@@ -37,6 +37,16 @@ def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
     aioclient_mock.get(f"{URL}/api/v1/wanted/missing", json={"records": [
         {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "release_date": "2010-09-27", "album_type": "Album"}], "total": 1})
     aioclient_mock.post(f"{URL}/api/v1/command", json={"id": 99, "status": "queued"})
+    aioclient_mock.get(f"{URL}/api/v1/artist/4", json={"id": 4, "name": "Beyoncé", "sort_name": "Beyoncé", "overview": "Singer.",
+                                                     "path": "/music/Beyoncé"})
+    aioclient_mock.get(f"{URL}/api/v1/artist", json=[
+        {"id": 4, "name": "Beyoncé", "sort_name": "Beyoncé", "album_count": 8, "albums_with_files": 8, "path": "/music/Beyoncé"},
+        {"id": 3, "name": "Eric Clapton", "sort_name": "Clapton, Eric", "album_count": 37, "albums_with_files": 32}])
+    aioclient_mock.get(f"{URL}/api/v1/album", json=[
+        {"id": 29, "title": "BEYONCÉ", "release_date": "2013-12-13", "album_type": "Album", "monitored": 1, "track_count": 14,
+         "tracks_have": 14, "size_on_disk": 1000},
+        {"id": 30, "title": "4", "release_date": "2011-06-24", "album_type": "Album", "monitored": 1, "track_count": 18,
+         "tracks_have": 0, "size_on_disk": 0, "download_status": "downloading"}])
     aioclient_mock.get(f"{URL}/api/v1/album/29", json={"id": 29, "title": "BEYONCÉ", "artist_name": "Beyoncé", "artist_id": 4,
         "release_date": "2013-12-13", "album_type": "Album", "quality_title": "FLAC", "track_count": 2, "tracks_have": 1,
         "download_status": None, "folder": "/music/Beyoncé/BEYONCÉ (2013)", "tracks": [
@@ -125,6 +135,16 @@ async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_
     t = msg["result"]["tracks"]
     assert [x["have"] for x in t] == [True, False] and t[0]["quality"] == "FLAC"
     assert "folder" not in msg["result"] and "file_path" not in t[0]        # no disk paths reach the browser
+    await ws.send_json({"id": 4, "type": "audarr/artists"})
+    msg = await ws.receive_json()
+    assert msg["success"] and [a["name"] for a in msg["result"]["artists"]] == ["Beyoncé", "Eric Clapton"]   # by sort name
+    assert "path" not in msg["result"]["artists"][0]
+    await ws.send_json({"id": 5, "type": "audarr/artist", "artist_id": 4})
+    msg = await ws.receive_json()
+    r = msg["result"]
+    assert msg["success"] and r["name"] == "Beyoncé" and r["album_count"] == 2 and r["albums_with_files"] == 1
+    assert r["track_file_count"] == 14 and r["size_on_disk"] == 1000 and "path" not in r
+    assert r["albums"][1]["downloading"] and not r["albums"][0]["downloading"]
 
 
 async def test_unload(hass: HomeAssistant, aioclient_mock) -> None:
