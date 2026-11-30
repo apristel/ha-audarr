@@ -13,6 +13,27 @@
   <img src="https://img.shields.io/badge/license-GPL--3.0-19b37a?style=flat-square" alt="GPL-3.0">
 </p>
 
+<p align="center"><img src="docs/screenshots/card.jpg" alt="The Audarr card" width="80%"></p>
+
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/browse-artists.jpg" alt="Browse artists"><br><b>Browse the library</b> — tap <i>Browse library</i> (or the artists/albums numbers): every artist, with a search box and how many of their albums you have.</td>
+<td width="50%"><img src="docs/screenshots/browse-artist.jpg" alt="Artist page"><br><b>An artist's albums</b> — grouped into albums, EPs, singles and live/compilations, newest first. Badges: ✓ complete, 14/18 partial, missing, ↓ downloading. Tap the bio to read all of it.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/album.jpg" alt="Album track list"><br><b>Tap any album</b> (anywhere in the card) — tracks with length, file quality and a ✓ for each one you have. The artist's name takes you to all their albums; <b>‹ Back</b> or Esc goes back a level.</td>
+<td width="50%"><img src="docs/screenshots/album-missing.jpg" alt="Missing album"><br><b>Missing albums</b> — see what's not there yet and <i>Search now</i>.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/card-wanted.jpg" alt="Wanted albums"><br><b>Wanted albums with covers</b> (<code>show_wanted</code>) — the 🔍 on a cover searches for it right away.</td>
+<td width="50%"><img src="docs/screenshots/card-artists.jpg" alt="All artists"><br><b>All artists</b> (<code>show_artists</code>) — an artist grid with a filter, right on your dashboard.</td>
+</tr>
+</table>
+
+<p align="center"><img src="docs/screenshots/phones.jpg" alt="The card on a phone" width="100%"><br><b>On a phone</b> — the pop-up becomes a bottom sheet.</p>
+
 ## What you get
 
 | | |
@@ -31,8 +52,14 @@ Covers load through Home Assistant's own login, so your Audarr API key never rea
 
 ## Install
 
-1. **HACS** › ⋮ › **Custom repositories** › add `https://github.com/apristel/ha-audarr`, type **Integration**.
-2. Find **Audarr** in HACS, **Download**, then restart Home Assistant.
+1. Add this repository:
+   - **Home Assistant 2026.11 and newer:** **Settings › Marketplace › ⋮ › Add from link**, paste
+     `https://github.com/apristel/ha-audarr`, type **Integration** (custom links need a GitHub account connected in the
+     Marketplace).
+   - **Older versions with HACS:** **HACS** › ⋮ › **Custom repositories** › add `https://github.com/apristel/ha-audarr`,
+     type **Integration**.
+2. Find **Audarr** in the list, **Download**, then restart Home Assistant. (Manual install: copy
+   `custom_components/audarr` into your `config/custom_components/` folder and restart.)
 3. **Settings › Devices & services › Add integration › Audarr**. Enter Audarr's address (`http://192.168.1.10:8690`) and its
    API key (Audarr › Settings › General).
 
@@ -61,7 +88,21 @@ show_wanted: true
 wanted_count: 24
 ```
 
-Needs Audarr **0.9.4 or newer** (for the one-call summary and richer events).
+**All artists:** a card with just the artist grid (tap one to browse their albums):
+
+```yaml
+type: custom:audarr-card
+show_header: false
+show_stats: false
+show_downloads: false
+show_ripping: false
+show_recent: false
+show_upcoming: false
+show_actions: false
+show_artists: true
+```
+
+Needs Audarr **0.9.5 or newer** (for the one-call summary and richer events): [get Audarr](https://github.com/apristel/audarr#quick-start).
 
 ## Automation ideas
 
