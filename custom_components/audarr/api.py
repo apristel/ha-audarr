@@ -67,6 +67,9 @@ class AudarrClient:
     async def cover(self, kind: str, item_id: int) -> tuple[bytes, str]:
         return await self.request("GET", f"/mediacover/{kind}/{int(item_id)}", raw=True)
 
+    async def lookup_cover(self, name: str) -> tuple[bytes, str]:
+        return await self.request("GET", "/mediacover/lookup", params={"name": name}, raw=True)
+
     # ---- writes
     async def command(self, name: str, **body) -> dict:
         return await self.request("POST", "/command", json={"name": name, **body})

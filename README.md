@@ -27,6 +27,10 @@
 <td width="50%"><img src="docs/screenshots/album-missing.jpg" alt="Missing album"><br><b>Missing albums</b> — see what's not there yet and <i>Search now</i>.</td>
 </tr>
 <tr>
+<td width="50%"><img src="docs/screenshots/add-search.jpg" alt="Add an artist: search"><br><b>Add an artist</b> — <i>Add artist</i> on the card (or <b>＋ Add</b> in the library browser) searches MusicBrainz. Each match shows its description, type, country and start year, so you can tell same-named bands apart; ones you already have say <i>In library</i>.</td>
+<td width="50%"><img src="docs/screenshots/add-artist.jpg" alt="Add an artist: options"><br><b>Choose how</b> — root folder, which albums to monitor, quality and metadata profile, and whether to start searching. It starts with what most of your library uses and remembers your last choice. After adding, you land on the artist as the discography arrives.</td>
+</tr>
+<tr>
 <td width="50%"><img src="docs/screenshots/card-wanted.jpg" alt="Wanted albums"><br><b>Wanted albums with covers</b> (<code>show_wanted</code>) — the 🔍 on a cover searches for it right away.</td>
 <td width="50%"><img src="docs/screenshots/card-artists.jpg" alt="All artists"><br><b>All artists</b> (<code>show_artists</code>) — an artist grid with a filter, right on your dashboard.</td>
 </tr>
@@ -46,7 +50,7 @@
 | **Update** | Tells you when a new Audarr release is out |
 | **Events** | `audarr_grab`, `audarr_import`, `audarr_failure`, `audarr_rip`, pushed the moment they happen (the integration sets up Audarr's webhook for you) |
 | **Actions** | `audarr.search_artist` · `audarr.add_artist` · `audarr.search_album` · `audarr.monitor_album` · `audarr.monitor_artist_albums` · `audarr.remove_from_queue` · `audarr.import_anyway` · `audarr.run_command` · `audarr.get_summary` |
-| **Card** | `custom:audarr-card`: library numbers, live downloads with covers, CD rip progress, recently added, upcoming releases, one-tap actions. Tap any album for a pop-up with its track list (what you have, what's missing, file quality); tap **Browse library** (or the artists/albums numbers) to go through every artist › their albums › tracks. Optional inline grid of all artists (`show_artists: true`). Included and loaded automatically, with a visual editor |
+| **Card** | `custom:audarr-card`: library numbers, live downloads with covers, CD rip progress, recently added, upcoming releases, one-tap actions. Tap any album for a pop-up with its track list (what you have, what's missing, file quality); tap **Browse library** (or the artists/albums numbers) to go through every artist › their albums › tracks. Optional inline grid of all artists (`show_artists: true`). **Add artist** searches MusicBrainz and adds one with your choice of folder, monitoring and profiles. Included and loaded automatically, with a visual editor |
 
 Covers load through Home Assistant's own login, so your Audarr API key never reaches the browser.
 

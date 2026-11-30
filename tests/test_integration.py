@@ -37,10 +37,18 @@ def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
     aioclient_mock.get(f"{URL}/api/v1/wanted/missing", json={"records": [
         {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "release_date": "2010-09-27", "album_type": "Album"}], "total": 1})
     aioclient_mock.post(f"{URL}/api/v1/command", json={"id": 99, "status": "queued"})
+    aioclient_mock.get(f"{URL}/api/v1/artist/lookup", json=[
+        {"mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3", "name": "Royal Blood", "disambiguation": "Brighton UK two piece rock band",
+         "type": "Group", "country": "GB", "score": 100, "begin": "2013", "in_library": None, "sort_name": "Royal Blood"}])
+    aioclient_mock.get(f"{URL}/api/v1/rootfolder", json=[{"id": 1, "path": "/music", "free_space": 1}])
+    aioclient_mock.get(f"{URL}/api/v1/qualityprofile", json=[{"id": 1, "name": "Any", "items": []}, {"id": 5, "name": "Prefer Lossless"}])
+    aioclient_mock.get(f"{URL}/api/v1/metadataprofile", json=[{"id": 1, "name": "Studio Albums"}])
+    aioclient_mock.post(f"{URL}/api/v1/artist", json={"id": 80, "name": "Royal Blood", "path": "/music/Royal Blood"})
     aioclient_mock.get(f"{URL}/api/v1/artist/4", json={"id": 4, "name": "Beyoncé", "sort_name": "Beyoncé", "overview": "Singer.",
                                                      "path": "/music/Beyoncé"})
     aioclient_mock.get(f"{URL}/api/v1/artist", json=[
-        {"id": 4, "name": "Beyoncé", "sort_name": "Beyoncé", "album_count": 8, "albums_with_files": 8, "path": "/music/Beyoncé"},
+        {"id": 4, "name": "Beyoncé", "sort_name": "Beyoncé", "album_count": 8, "albums_with_files": 8, "path": "/music/Beyoncé",
+         "root_folder_id": 1, "quality_profile_id": 5, "metadata_profile_id": 1},
         {"id": 3, "name": "Eric Clapton", "sort_name": "Clapton, Eric", "album_count": 37, "albums_with_files": 32}])
     aioclient_mock.get(f"{URL}/api/v1/album", json=[
         {"id": 29, "title": "BEYONCÉ", "release_date": "2013-12-13", "album_type": "Album", "monitored": 1, "track_count": 14,
@@ -145,6 +153,25 @@ async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_
     assert msg["success"] and r["name"] == "Beyoncé" and r["album_count"] == 2 and r["albums_with_files"] == 1
     assert r["track_file_count"] == 14 and r["size_on_disk"] == 1000 and "path" not in r
     assert r["albums"][1]["downloading"] and not r["albums"][0]["downloading"]
+    # add an artist from the card: search, choices (defaults = what the library already uses), add
+    await ws.send_json({"id": 6, "type": "audarr/lookup", "term": "royal blood"})
+    msg = await ws.receive_json()
+    assert msg["success"] and msg["result"]["artists"][0]["country"] == "GB" and "sort_name" not in msg["result"]["artists"][0]
+    await ws.send_json({"id": 7, "type": "audarr/add_options"})
+    msg = await ws.receive_json()
+    assert msg["success"] and msg["result"]["defaults"]["quality_profile_id"] == 5
+    assert msg["result"]["roots"] == [{"id": 1, "path": "/music"}]
+    await ws.send_json({"id": 8, "type": "audarr/add_artist", "mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3",
+                        "root_folder_id": 1, "quality_profile_id": 5, "metadata_profile_id": 1, "monitor": "future", "search": False})
+    msg = await ws.receive_json()
+    assert msg["success"] and msg["result"] == {"artist_id": 80, "name": "Royal Blood"}
+    sent = [c[2] for c in aioclient_mock.mock_calls if c[0] == "POST" and str(c[1]).endswith("/api/v1/artist")][-1]
+    assert sent == {"mbid": "aa62b28e-b6d4-4086-91d4-e5fac1ed56f3", "root_folder_id": 1, "quality_profile_id": 5,
+                    "metadata_profile_id": 1, "monitor": "future", "monitor_new": "all", "search": False}
+    await ws.send_json({"id": 9, "type": "audarr/add_artist", "mbid": "not-an-id", "root_folder_id": 1,
+                        "quality_profile_id": 5, "metadata_profile_id": 1})
+    msg = await ws.receive_json()
+    assert not msg["success"]                                              # bad input is refused before reaching Audarr
 
 
 async def test_unload(hass: HomeAssistant, aioclient_mock) -> None:

@@ -28,7 +28,7 @@ from .coordinator import AudarrCoordinator
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 
 
 @dataclass
@@ -50,11 +50,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         from homeassistant.components.frontend import add_extra_js_url
         add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")          # the card is available without adding a resource
     hass.http.register_view(AudarrCoverView())
+    hass.http.register_view(AudarrLookupCoverView())
     websocket_api.async_register_command(hass, ws_summary)
     websocket_api.async_register_command(hass, ws_wanted)
     websocket_api.async_register_command(hass, ws_album)
     websocket_api.async_register_command(hass, ws_artists)
     websocket_api.async_register_command(hass, ws_artist)
+    websocket_api.async_register_command(hass, ws_lookup)
+    websocket_api.async_register_command(hass, ws_add_options)
+    websocket_api.async_register_command(hass, ws_add_artist)
     _register_services(hass)
     return True
 
@@ -232,6 +236,94 @@ async def ws_artist(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                track_count=sum(a["track_count"] or 0 for a in al), track_file_count=sum(a["tracks_have"] or 0 for a in al),
                size_on_disk=sum(x.get("size_on_disk") or 0 for x in albums or []))
     connection.send_result(msg["id"], out)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "audarr/lookup", vol.Required("term"): vol.All(str, vol.Length(min=1, max=200)),
+                                  vol.Optional("entry_id"): str})
+@websocket_api.async_response
+async def ws_lookup(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Search MusicBrainz (through Audarr) for an artist to add; says which ones are already in the library."""
+    entry = _entry(hass, msg.get("entry_id"))
+    if not entry:
+        connection.send_error(msg["id"], "not_found", "No Audarr is set up")
+        return
+    try:
+        rows = await entry.runtime_data.client.lookup(msg["term"].strip())
+    except AudarrError as e:
+        connection.send_error(msg["id"], "audarr_error", str(e))
+        return
+    keep = ("mbid", "name", "disambiguation", "type", "country", "score", "begin", "in_library")
+    connection.send_result(msg["id"], {"artists": [{k: a.get(k) for k in keep} for a in (rows or [])[:15]]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "audarr/add_options", vol.Optional("entry_id"): str})
+@websocket_api.async_response
+async def ws_add_options(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Root folders and profiles to choose from when adding an artist."""
+    entry = _entry(hass, msg.get("entry_id"))
+    if not entry:
+        connection.send_error(msg["id"], "not_found", "No Audarr is set up")
+        return
+    try:
+        d = await entry.runtime_data.client.defaults()
+        artists = await entry.runtime_data.client.request("GET", "/artist")
+    except AudarrError as e:
+        connection.send_error(msg["id"], "audarr_error", str(e))
+        return
+
+    def usual(key: str):                       # what most of the library already uses: the sensible default
+        ids = [a.get(key) for a in artists or [] if a.get(key)]
+        return max(set(ids), key=ids.count) if ids else None
+
+    connection.send_result(msg["id"], {
+        "defaults": {"root_folder_id": usual("root_folder_id"), "quality_profile_id": usual("quality_profile_id"),
+                     "metadata_profile_id": usual("metadata_profile_id")},
+        "roots": [{"id": r.get("id"), "path": r.get("path")} for r in d["roots"] or []],
+        "quality_profiles": [{"id": p.get("id"), "name": p.get("name")} for p in d["quality_profiles"] or []],
+        "metadata_profiles": [{"id": p.get("id"), "name": p.get("name")} for p in d["metadata_profiles"] or []]})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "audarr/add_artist", vol.Required("mbid"): vol.All(str, vol.Length(min=36, max=36)),
+    vol.Required("root_folder_id"): int, vol.Required("quality_profile_id"): int, vol.Required("metadata_profile_id"): int,
+    vol.Optional("monitor", default="all"): vol.In(["all", "future", "missing", "existing", "latest", "first", "none"]),
+    vol.Optional("monitor_new", default="all"): vol.In(["all", "none"]),
+    vol.Optional("search", default=True): bool, vol.Optional("entry_id"): str})
+@websocket_api.async_response
+async def ws_add_artist(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Add an artist from the card (the same as the audarr.add_artist action, with every choice spelled out)."""
+    entry = _entry(hass, msg.get("entry_id"))
+    if not entry:
+        connection.send_error(msg["id"], "not_found", "No Audarr is set up")
+        return
+    body = {k: msg[k] for k in ("mbid", "root_folder_id", "quality_profile_id", "metadata_profile_id", "monitor",
+                                "monitor_new", "search")}
+    try:
+        a = await entry.runtime_data.client.add_artist(body)
+    except AudarrError as e:
+        connection.send_error(msg["id"], "audarr_error", str(e))
+        return
+    await entry.runtime_data.coordinator.async_request_refresh()
+    connection.send_result(msg["id"], {"artist_id": (a or {}).get("id"), "name": (a or {}).get("name")})
+
+
+class AudarrLookupCoverView(HomeAssistantView):
+    """Photo for an add-artist search result (by name), through Home Assistant's login."""
+    url = "/api/audarr/{entry_id}/lookupcover"
+    name = "api:audarr:lookupcover"
+    requires_auth = True
+
+    async def get(self, request: web.Request, entry_id: str) -> web.Response:
+        entry = _entry(request.app["hass"], entry_id)
+        name = (request.query.get("name") or "").strip()
+        if not entry or not name or len(name) > 200:
+            return web.Response(status=404)
+        try:
+            body, ctype = await entry.runtime_data.client.lookup_cover(name)
+        except AudarrError:
+            return web.Response(status=404)
+        return web.Response(body=body, content_type=ctype.split(";")[0],
+                            headers={"Cache-Control": "private, max-age=86400"})
 
 
 class AudarrCoverView(HomeAssistantView):
