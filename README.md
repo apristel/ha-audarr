@@ -25,7 +25,7 @@
 | **Update** | Tells you when a new Audarr release is out |
 | **Events** | `audarr_grab`, `audarr_import`, `audarr_failure`, `audarr_rip`, pushed the moment they happen (the integration sets up Audarr's webhook for you) |
 | **Actions** | `audarr.search_artist` · `audarr.add_artist` · `audarr.search_album` · `audarr.monitor_album` · `audarr.monitor_artist_albums` · `audarr.remove_from_queue` · `audarr.import_anyway` · `audarr.run_command` · `audarr.get_summary` |
-| **Card** | `custom:audarr-card`: library numbers, live downloads with covers, CD rip progress, recently added, upcoming releases, one-tap actions. Included and loaded automatically, with a visual editor |
+| **Card** | `custom:audarr-card`: library numbers, live downloads with covers, CD rip progress, recently added, upcoming releases, one-tap actions. Tap any album for a pop-up with its track list (what you have, what's missing, file quality). Included and loaded automatically, with a visual editor |
 
 Covers load through Home Assistant's own login, so your Audarr API key never reaches the browser.
 

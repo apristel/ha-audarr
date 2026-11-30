@@ -37,6 +37,12 @@ def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
     aioclient_mock.get(f"{URL}/api/v1/wanted/missing", json={"records": [
         {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "release_date": "2010-09-27", "album_type": "Album"}], "total": 1})
     aioclient_mock.post(f"{URL}/api/v1/command", json={"id": 99, "status": "queued"})
+    aioclient_mock.get(f"{URL}/api/v1/album/29", json={"id": 29, "title": "BEYONCÉ", "artist_name": "Beyoncé", "artist_id": 4,
+        "release_date": "2013-12-13", "album_type": "Album", "quality_title": "FLAC", "track_count": 2, "tracks_have": 1,
+        "download_status": None, "folder": "/music/Beyoncé/BEYONCÉ (2013)", "tracks": [
+            {"medium": 1, "number": 1, "title": "Pretty Hurts", "duration": 257, "track_file_id": 5,
+             "file_quality_title": "FLAC", "bits": 16, "bitrate": 900, "file_path": "/music/x.flac"},
+            {"medium": 1, "number": 2, "title": "Haunted", "duration": 369, "track_file_id": None}]})
     aioclient_mock.get("https://api.github.com/repos/apristel/audarr/releases/latest",
                        json={"tag_name": "v0.9.5", "body": "notes", "html_url": "https://github.com/apristel/audarr/releases/tag/v0.9.5"})
 
@@ -113,6 +119,12 @@ async def test_actions_and_webhook_and_card_data(hass: HomeAssistant, aioclient_
     assert msg["success"] and msg["result"]["total"] == 295
     assert msg["result"]["albums"][0] == {"id": 128, "title": "Clapton", "artist_name": "Eric Clapton", "artist_id": None,
                                           "release_date": "2010-09-27", "album_type": "Album", "last_search": None}
+    await ws.send_json({"id": 3, "type": "audarr/album", "album_id": 29})
+    msg = await ws.receive_json()
+    assert msg["success"] and msg["result"]["title"] == "BEYONCÉ" and not msg["result"]["downloading"]
+    t = msg["result"]["tracks"]
+    assert [x["have"] for x in t] == [True, False] and t[0]["quality"] == "FLAC"
+    assert "folder" not in msg["result"] and "file_path" not in t[0]        # no disk paths reach the browser
 
 
 async def test_unload(hass: HomeAssistant, aioclient_mock) -> None:

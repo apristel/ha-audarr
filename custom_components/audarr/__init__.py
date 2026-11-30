@@ -28,7 +28,7 @@ from .coordinator import AudarrCoordinator
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 
 @dataclass
@@ -52,6 +52,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.http.register_view(AudarrCoverView())
     websocket_api.async_register_command(hass, ws_summary)
     websocket_api.async_register_command(hass, ws_wanted)
+    websocket_api.async_register_command(hass, ws_album)
     _register_services(hass)
     return True
 
@@ -151,6 +152,30 @@ async def ws_wanted(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     connection.send_result(msg["id"], {"total": total, "albums": [
         {k: a.get(k) for k in ("id", "title", "artist_name", "artist_id", "release_date", "album_type", "last_search")}
         for a in rows or []]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "audarr/album", vol.Required("album_id"): int,
+                                  vol.Optional("entry_id"): str})
+@websocket_api.async_response
+async def ws_album(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """One album with its track list (what you have, what's missing, file quality) for the card's album popup."""
+    entry = _entry(hass, msg.get("entry_id"))
+    if not entry:
+        connection.send_error(msg["id"], "not_found", "No Audarr is set up")
+        return
+    try:
+        a = await entry.runtime_data.client.request("GET", f"/album/{int(msg['album_id'])}")
+    except AudarrError as e:
+        connection.send_error(msg["id"], "audarr_error", str(e))
+        return
+    keep = ("id", "title", "artist_name", "artist_id", "release_date", "album_type", "secondary_types", "disambiguation",
+            "quality_title", "file_count", "track_count", "tracks_have", "size_on_disk", "status", "monitored", "cutoff_met")
+    out = {k: a.get(k) for k in keep}
+    out["tracks"] = [{"medium": t.get("medium"), "number": t.get("number"), "title": t.get("title"), "duration": t.get("duration"),
+                      "have": bool(t.get("track_file_id")), "quality": t.get("file_quality_title"), "bits": t.get("bits"),
+                      "bitrate": t.get("bitrate")} for t in a.get("tracks") or []]          # no disk paths in the browser
+    out["downloading"] = bool(a.get("download_status"))
+    connection.send_result(msg["id"], out)
 
 
 class AudarrCoverView(HomeAssistantView):
