@@ -3,14 +3,14 @@
     "step": {
       "user": {
         "title": "Connect Audarr",
-        "description": "Audarr's address and its API key (Audarr › Settings › General › API key).",
+        "description": "Audarr's address and its API key (Audarr \u203a Settings \u203a General \u203a API key).",
         "data": {
           "url": "Address",
           "api_key": "API key"
         },
         "data_description": {
           "url": "For example http://192.168.1.10:8690",
-          "api_key": "Audarr › Settings › General"
+          "api_key": "Audarr \u203a Settings \u203a General"
         }
       },
       "reauth_confirm": {
@@ -98,6 +98,9 @@
       },
       "version": {
         "name": "Version"
+      },
+      "buddies_connected": {
+        "name": "Buddies connected"
       }
     },
     "binary_sensor": {
@@ -196,7 +199,7 @@
       "fields": {
         "name": {
           "name": "Name",
-          "description": "Artist name — the best match is added."
+          "description": "Artist name \u2014 the best match is added."
         },
         "mbid": {
           "name": "MusicBrainz id",

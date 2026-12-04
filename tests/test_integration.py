@@ -32,6 +32,7 @@ def mock_audarr(aioclient_mock, summary=SUMMARY, status=200):
     aioclient_mock.get(f"{URL}/api/v1/system/status", status=status,
                        json={"appName": "Audarr", "instanceName": "Audarr", "version": "0.9.4"})
     aioclient_mock.get(f"{URL}/api/v1/summary", json=summary)
+    aioclient_mock.get(f"{URL}/api/v1/buddies", status=404)
     aioclient_mock.get(f"{URL}/api/v1/notification", json=[])
     aioclient_mock.post(f"{URL}/api/v1/notification", json={"id": 1})
     aioclient_mock.get(f"{URL}/api/v1/wanted/cutoff", json={"records": [

@@ -1,13 +1,13 @@
 /* Audarr card for Home Assistant — https://github.com/apristel/ha-audarr (by apristel, GPL-3.0)
    Library at a glance, live downloads with covers, CD rips, recently added, upcoming releases and quick actions.
    Data comes from the Audarr integration over HA's websocket; covers through HA's own login (no API key in the browser). */
-const CARD_VERSION = '0.1.7';
+const CARD_VERSION = '0.1.8';
 const LISTS = {           // pop-up lists: the card's own tiles and chips, and dashboard tiles (tap_action fire-dom-event, audarr: <kind>)
   missing: { t: 'Missing albums', open: '#/wanted/missing' }, cutoff: { t: 'Upgrades wanted', open: '#/wanted/cutoff' },
   mismatch: { t: 'Wrong files', open: '#/wanted/mismatch' }, queue: { t: 'Downloads', open: '#/activity/queue' },
   health: { t: 'Health', open: '#/system/status' }, recent: { t: 'Recently added', open: '#/activity/history' },
   upcoming: { t: 'Coming up', open: '#/calendar' } };
-const SECTIONS = ['header', 'stats', 'downloads', 'ripping', 'recent', 'upcoming', 'wanted', 'artists', 'actions'];
+const SECTIONS = ['header', 'stats', 'buddies', 'downloads', 'ripping', 'recent', 'upcoming', 'wanted', 'artists', 'actions'];
 const OFF_BY_DEFAULT = ['wanted', 'artists'];          // a big grid: opt-in (or its own card)
 
 class AudarrCard extends HTMLElement {
@@ -23,19 +23,22 @@ class AudarrCard extends HTMLElement {
         { name: 'wanted_count', selector: { number: { min: 6, max: 120, mode: 'box' } } },
       ],
       computeLabel: s => ({ title: 'Title', entry_id: 'Audarr', recent_count: 'Recently added (how many)',
-        show_stats: 'Library numbers', show_downloads: 'Downloads', show_ripping: 'CD ripping', show_recent: 'Recently added',
+        show_stats: 'Library numbers', show_buddies: 'Buddies (avatars and status)', show_downloads: 'Downloads', show_ripping: 'CD ripping', show_recent: 'Recently added',
         show_upcoming: 'Upcoming releases', show_actions: 'Action buttons', show_header: 'Header',
         show_wanted: 'Wanted albums (covers)', show_artists: 'All artists (grid)', wanted_count: 'Wanted albums shown at first' }[s.name] || s.name),
     };
   }
 
   setConfig(config) {
+    const changed=this._config?.entry_id!==config?.entry_id;
+    if(changed){this._clearCovers();this._data=null;this._artists=null;this._closeAlbum();this._buddyPicks=new Map();this._loadRequest=(this._loadRequest||0)+1;}
     this._config = Object.assign({ recent_count: 8, wanted_count: 24 }, config || {});
     SECTIONS.forEach(s => { if (this._config['show_' + s] === undefined) this._config['show_' + s] = !OFF_BY_DEFAULT.includes(s); });
     this._wantedLimit = this._config.wanted_count;
     this._searching = this._searching || new Set();
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._render();
+    if(changed&&this._hass)this._load();
   }
 
   set hass(hass) {
@@ -62,21 +65,26 @@ class AudarrCard extends HTMLElement {
 
   _openFromAction(k) {
     if (k === 'browse') this._browse();
+    else if(k==='buddies')this._push({view:'buddies'});
     else if (k === 'add') this._push({ view: 'add' });
     else if (LISTS[k]) this._push({ view: 'list', kind: k });
   }
   disconnectedCallback() {
+    this._loadRequest=(this._loadRequest||0)+1;
     clearInterval(this._timer); this._timer = null;
     if (this._onAction) { window.removeEventListener('ll-custom', this._onAction); this._onAction = null; }
     if (this._onKey) window.removeEventListener('keydown', this._onKey);
     this._main = null; this._pop = null;
     (this._unsubs || []).forEach(u => { try { u(); } catch (e) { /* gone */ } });
     this._unsubs = [];
+    if(this._io){this._io.disconnect();this._io=null;}
+    this._clearCovers();
   }
 
   async _start() {
     if (this._timer) return;
     await this._load();
+    if(!this.isConnected)return;
     this._timer = setInterval(() => this._load(), 15000);
     this._unsubs = [];
     for (const ev of ['audarr_grab', 'audarr_import', 'audarr_failure', 'audarr_rip']) {
@@ -86,10 +94,13 @@ class AudarrCard extends HTMLElement {
   }
 
   async _load() {
+    const sequence=this._loadRequest=(this._loadRequest||0)+1;
     try {
       const msg = { type: 'audarr/summary' };
       if (this._config.entry_id) msg.entry_id = this._config.entry_id;
-      this._data = await this._hass.connection.sendMessagePromise(msg);
+      const data=await this._hass.connection.sendMessagePromise(msg);
+      if(sequence!==this._loadRequest)return;
+      this._data = data;
       if (this._config.show_wanted) {
         this._wanted = await this._hass.connection.sendMessagePromise(Object.assign({ type: 'audarr/wanted', limit: this._wantedLimit },
           this._config.entry_id ? { entry_id: this._config.entry_id } : {}));
@@ -97,6 +108,7 @@ class AudarrCard extends HTMLElement {
       if (this._config.show_artists && (!this._artists || Date.now() - this._artistsAt > 60000)) await this._loadArtists();
       this._err = null;
       const top = this._pop && this._pop[this._pop.length - 1];
+      if(top&&['buddies','buddycatalog','buddyartist','buddyalbum'].includes(top.view)) {if(top.view==='buddies')top.data=(this._data.buddies||{}).connections||[];this._renderPop();}
       if (top && top.view === 'list' && ['queue', 'health', 'recent', 'upcoming'].includes(top.kind)) { top.data = this._listFromSummary(top.kind); this._renderPop(); }
     } catch (e) {
       this._err = e && e.message ? e.message : 'Audarr is not reachable';
@@ -114,20 +126,129 @@ class AudarrCard extends HTMLElement {
   }
 
   /* covers: fetched with HA's auth, kept as blob URLs */
+  _buddyName(bid){return (this._data?.buddies?.connections||[]).find(b=>b.id===+bid)?.name||'Your buddy';}
+  _buddyState(b){return b.status==='active'?(b.online?'Connected':'Offline · reconnecting'):({pending:'Needs approval',waiting:'Waiting for approval',inviting:'Invitation ready'}[b.status]||b.status);}
+  _buddyAvatar(b){return `<span class="cv buddy-face round" ${b.avatar_hash?this._cvAttr('buddy-avatar',b.id+'/'+b.avatar_hash):''}><span class="ini">${this._esc((b.name||'?').slice(0,1))}</span></span>`;}
+  _buddyTile(b,esc){return `<button class="buddy-person" data-buddy-catalog="${b.id}" ${b.status!=='active'?'disabled':''}>${this._buddyAvatar(b)}<span class="info"><b>${esc(b.name)}</b><small><i class="buddy-dot ${b.status==='active'&&b.online?'online':''}"></i>${esc(this._buddyState(b))}</small></span><span aria-hidden="true">›</span></button>`;}
+  async _buddyCatalog(v){
+    const peers=(this._data?.buddies?.connections||[]).filter(b=>b.status==='active'&&(!v.bid||b.id===v.bid));
+    v.pages=v.pages||{};v.records=v.records||{};
+    const more=v.moreBid;v.moreBid=null;
+    const data=await Promise.all(peers.map(async b=>{
+      const cached=v.records[b.id];
+      if(more&&b.id!==more&&cached)return cached;
+      if(!b.online)return {bid:b.id,name:b.name,records:[],total:0,error:'Offline; reconnecting automatically.'};
+      try{const page=v.pages[b.id]||1,result=await this._ws('audarr/buddy_browse',{view:'catalog',buddy_id:b.id,page,search:v.q||''});
+        const records=(page>1&&cached?cached.records:[]).concat(result.records||[]);
+        return {bid:b.id,name:b.name,records:[...new Map(records.map(a=>[a.id,a])).values()],total:result.total,page};
+      }catch(error){return {bid:b.id,name:b.name,records:cached?.records||[],total:cached?.total||0,page:cached?.page||0,error:error.message||'Could not open this library.'};}
+    }));
+    return {sources:data};
+  }
+  _buddyHtml(v,esc){
+    const d=v.data,peers=this._data?.buddies?.connections||[];
+    const cover=(kind,id,bid)=>`<div class="cv ${kind==='artist'?'round':'big'}" ${this._cvAttr('buddy-'+kind,bid+'/'+id)}></div>`;
+    const picks=this._buddyPicks||(this._buddyPicks=new Map());
+    const buddyName=this._buddyName(v.bid);
+    const copy=(kind,count,label)=>`<button class="primary" data-buddy-review="${kind}" ${!count?'disabled':''}>${esc(label)}</button>`;
+    if(v.view==='buddies')return {main:peers.map(b=>this._buddyTile(b,esc)).join('')||'<div class="msg">No buddies connected yet.</div>',foot:'<div class="acts"><button data-buddy-all>Browse all libraries</button><button data-buddy-activity>Copy activity</button></div>'};
+    if(v.view==='buddycatalog'){
+      for(const source of d.sources||[])v.records[source.bid]=source;
+      const rows=(d.sources||[]).flatMap(s=>s.records.map(a=>({...a,bid:s.bid,source:s.name}))).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+      return {main:`<div class="buddy-tools"><label>Library<select id="buddy-source"><option value="0">All buddies</option>${peers.filter(b=>b.status==='active').map(b=>`<option value="${b.id}" ${v.bid===b.id?'selected':''}>${esc(b.name)}${b.online?'':' · Offline'}</option>`).join('')}</select></label><label>Search shared artists<input id="buddy-find" type="search" value="${esc(v.q||'')}" placeholder="All artists shown by default"></label><button data-buddy-find>Search</button><button data-buddy-refresh>Refresh</button></div><div class="buddy-selection"><span data-buddy-count>${picks.size} selected</span><button data-buddy-select>Choose visible</button><button data-buddy-clear>Clear</button></div>`+
+        (d.sources||[]).filter(s=>s.error).map(s=>`<p class="msg err">${esc(s.name)}: ${esc(s.error)} <button data-buddy-retry="${s.bid}">Retry</button></p>`).join('')+
+        `<div class="agrid buddy-agrid">${rows.map(a=>`<div class="buddy-pick"><label><input type="checkbox" data-buddy-pick="${a.bid}/${a.id}" ${picks.has(a.bid+'/'+a.id)?'checked':''}> Select artist</label><button class="art" data-buddy-artist="${a.id}" data-bid="${a.bid}">${cover('artist',a.id,a.bid)}<span class="n">${esc(a.name)}</span><span class="s">${esc(a.source)}</span></button></div>`).join('')}</div>`+(rows.length?'':'<div class="msg">No shared artists found. Clear your search or check that a buddy is online and sharing music.</div>')+
+        (d.sources||[]).filter(s=>s.records.length<s.total).map(s=>`<button class="more" data-buddy-more="${s.bid}">More from ${esc(s.name)} · ${s.records.length} of ${s.total}</button>`).join(''),
+        foot:`<div class="acts">${copy('artists',picks.size,'Review selected artists…')}<button data-buddy-activity>Copy activity</button></div>`};
+    }
+    if(v.view==='buddyartist')return {main:`<div class="ph-head">${cover('artist',d.id,v.bid)}<div><div class="pt">${esc(d.name)}</div><p class="s">Shared by ${esc(buddyName)}</p><p>${esc([d.country,d.disambiguation].filter(Boolean).join(' · '))}</p></div></div><div class="wgrid">${(d.albums||[]).map(a=>`<button class="alb" data-buddy-album="${a.id}" data-bid="${v.bid}">${cover('album',a.id,v.bid)}<span class="n">${esc(a.title)}</span><span class="s">${esc((a.release_date||'').slice(0,4))} · ${a.track_count||0} tracks</span></button>`).join('')}</div>`,foot:`<div class="acts">${copy('artist',1,'Copy artist…')}<button data-buddy-activity>Copy activity</button></div>`};
+    if(v.view==='buddyalbum'){
+      const eligible=(d.tracks||[]).filter(t=>t.available&&!t.owned&&!t.edition_mismatch);
+      if(!v.selectedTracks)v.selectedTracks=new Set(eligible.map(t=>t.id));
+      const duration=seconds=>Math.floor((seconds||0)/60)+':'+String(Math.round(seconds||0)%60).padStart(2,'0');
+      return {main:`<div class="ph-head">${cover('album',d.id,v.bid)}<div><div class="pt">${esc(d.title)}</div><p>${esc(d.artist_name)} · ${esc((d.release_date||'').slice(0,4))}</p><p class="s">Shared by ${esc(buddyName)}</p></div></div><div class="buddy-selection"><span data-track-count>${v.selectedTracks.size} songs selected</span><button data-track-all>Select available</button><button data-track-none>Clear</button></div><div class="buddy-tracks">${(d.tracks||[]).map(t=>`<label><input type="checkbox" data-buddy-track="${t.id}" ${!t.available||t.owned||t.edition_mismatch?'disabled':v.selectedTracks.has(t.id)?'checked':''}><span>${esc(t.number)}</span><b>${esc(t.title)}</b><small>${t.owned?'Already in your library':t.edition_mismatch?'Different edition':t.available?esc(t.quality||'Available'):'Not shared'}</small><span>${duration(t.duration)}</span></label>`).join('')}</div>`+(d.tracks?.some(t=>t.edition_mismatch)?'<p class="msg">Some tracks belong to a different album edition and cannot be copied safely. Those tracks are excluded.</p>':''),foot:`<div class="acts">${copy('tracks',v.selectedTracks.size,'Review selected songs…')}${copy('album',eligible.length,'Copy available album…')}<button data-buddy-activity>Copy activity</button></div>`};
+    }
+    if(v.view==='buddycopy'){
+      const opt=(rows,key)=>rows.map(row=>`<option value="${row.id}" ${row.id===(v.copySettings?.[key]??d.defaults?.[key])?'selected':''}>${esc(row.name||row.path)}</option>`).join('');
+      return {main:`<h3>${esc(v.label)}</h3><p>Copy into your Audarr library. Existing owned songs are skipped. This starts only when you choose Start copy.</p><ul>${(v.artists||[]).map(a=>`<li>${esc(a.name)} · ${esc(a.source)}</li>`).join('')}</ul><div class="form"><label>Root folder<select data-copy-setting="root_folder_id">${opt(d.roots||[],'root_folder_id')}</select></label><label>Quality profile<select data-copy-setting="quality_profile_id">${opt(d.quality_profiles||[],'quality_profile_id')}</select></label><label>Metadata profile<select data-copy-setting="metadata_profile_id">${opt(d.metadata_profiles||[],'metadata_profile_id')}</select></label></div>${!d.roots?.length?'<p class="msg err">No root folder is configured. Add a library folder before copying.</p>':''}${v.copyError?'<p class="msg err">'+esc(v.copyError)+'</p>':''}`,foot:`<div class="acts"><button data-back>Back</button><button class="primary" data-buddy-start ${v.copying||!d.roots?.length?'disabled':''}>${v.copying?'Starting…':'Start copy'}</button></div>`};
+    }
+    if(v.view==='buddyactivity'){
+      const report=v.reportData;
+      let main=report?`<div class="buddy-report"><h3>Artist copy selection</h3><p>${esc(report.message||report.state)}</p>${(report.artists||[]).map(a=>`<div><b>${esc(a.name||'Artist')}</b> · ${esc(a.source||'')}<p>${a.queued||0} albums queued · ${a.owned||0} owned · ${a.already_queued||0} already queued</p>${(a.errors||[]).map(e=>`<p class="err">${esc(e.album||'')}: ${esc(e.message)}</p>`).join('')}</div>`).join('')}</div>`:'';
+      main+=`<h3>Buddy copies</h3>`+(d.transfers||[]).map(t=>{const progress=t.total?Math.max(0,Math.min(100,100*t.done/t.total)):0;return `<article class="buddy-transfer"><b>${esc(t.title||'Music copy')}</b><p>${esc(this._buddyName(t.buddy_id))} · ${esc(t.status)} · ${Math.round(progress)}%</p><div class="bar"><i style="width:${progress}%"></i></div><p class="s">${esc(t.message||'')}</p>${['waiting','blocked','failed'].includes(t.status)?`<button data-transfer-retry="${t.id}">Retry / resume</button>`:''}${['queued','downloading','waiting','blocked'].includes(t.status)?`<button data-transfer-cancel="${t.id}">Cancel copy</button>`:''}${v.confirmCancel===t.id?`<div class="buddy-confirm"><p>Cancel this copy? Already imported music stays in your library.</p><button data-transfer-confirm="${t.id}">Yes, cancel copy</button><button data-transfer-keep>Keep copying</button></div>`:''}</article>`;}).join('');
+      if(!d.transfers?.length)main+='<p class="msg">No buddy transfers yet. New copies will appear here automatically.</p>';
+      return {main,foot:'<div class="acts"><button data-buddy-refresh>Refresh now</button></div>'};
+    }
+    return {main:''};
+  }
+  _bindBuddies(root,v){
+    root.querySelectorAll('[data-buddy-catalog]').forEach(b=>b.onclick=()=>this._push({view:'buddycatalog',bid:+b.dataset.buddyCatalog}));
+    root.querySelectorAll('[data-buddy-all]').forEach(b=>b.onclick=()=>this._push({view:'buddycatalog',bid:0}));
+    root.querySelectorAll('[data-buddy-activity]').forEach(b=>b.onclick=()=>this._push({view:'buddyactivity'}));
+    if(!v)return;
+    root.querySelectorAll('[data-buddy-artist]').forEach(b=>b.onclick=()=>this._push({view:'buddyartist',bid:+b.dataset.bid,id:+b.dataset.buddyArtist}));
+    root.querySelectorAll('[data-buddy-album]').forEach(b=>b.onclick=()=>this._push({view:'buddyalbum',bid:+b.dataset.bid,id:+b.dataset.buddyAlbum}));
+    root.querySelectorAll('[data-buddy-refresh]').forEach(b=>b.onclick=()=>{v.err=null;this._fetchView(v);});
+    if(v.err||!v.data)return;
+    if(v.view==='buddycatalog'){
+      const picks=this._buddyPicks||(this._buddyPicks=new Map()),rows=(v.data?.sources||[]).flatMap(s=>s.records.map(a=>({...a,bid:s.bid,source:s.name})));
+      const count=()=>{const n=root.querySelector('[data-buddy-count]');if(n)n.textContent=picks.size+' selected';root.querySelectorAll('[data-buddy-review="artists"]').forEach(b=>b.disabled=!picks.size);};
+      const add=a=>{if(picks.size>=100&&!picks.has(a.bid+'/'+a.id)){this._toast('Choose up to 100 artists at a time.');return false;}picks.set(a.bid+'/'+a.id,{buddy_id:a.bid,artist_id:a.id,name:a.name,source:a.source});return true;};
+      root.querySelectorAll('[data-buddy-pick]').forEach(input=>input.onchange=()=>{if(input.checked){const a=rows.find(a=>a.bid+'/'+a.id===input.dataset.buddyPick);if(a&&!add(a))input.checked=false;}else picks.delete(input.dataset.buddyPick);count();});
+      const select=root.querySelector('[data-buddy-select]');if(select)select.onclick=()=>{rows.forEach(add);this._renderPop();};
+      const clear=root.querySelector('[data-buddy-clear]');if(clear)clear.onclick=()=>{picks.clear();this._renderPop();};
+      const source=root.querySelector('#buddy-source');if(source)source.onchange=()=>this._push({view:'buddycatalog',bid:+source.value,q:v.q||''});
+      const search=()=>this._push({view:'buddycatalog',bid:v.bid,q:root.querySelector('#buddy-find').value.trim().slice(0,200)});
+      const find=root.querySelector('[data-buddy-find]');if(find)find.onclick=search;
+      const input=root.querySelector('#buddy-find');if(input)input.onkeydown=e=>{if(e.key==='Enter')search();};
+      root.querySelectorAll('[data-buddy-more]').forEach(b=>b.onclick=()=>{const id=+b.dataset.buddyMore;v.pages[id]=(v.records[id]?.page||0)+1;v.moreBid=id;this._fetchView(v);});
+      root.querySelectorAll('[data-buddy-retry]').forEach(b=>b.onclick=()=>{v.moreBid=+b.dataset.buddyRetry;this._fetchView(v);});
+    }
+    if(v.view==='buddyalbum'){
+      const count=()=>{root.querySelector('[data-track-count]').textContent=v.selectedTracks.size+' songs selected';root.querySelectorAll('[data-buddy-review="tracks"]').forEach(b=>b.disabled=!v.selectedTracks.size);};
+      root.querySelectorAll('[data-buddy-track]').forEach(input=>input.onchange=()=>{if(input.checked)v.selectedTracks.add(+input.dataset.buddyTrack);else v.selectedTracks.delete(+input.dataset.buddyTrack);count();});
+      root.querySelector('[data-track-all]').onclick=()=>{v.selectedTracks=new Set(v.data.tracks.filter(t=>t.available&&!t.owned&&!t.edition_mismatch).map(t=>t.id));this._renderPop();};
+      root.querySelector('[data-track-none]').onclick=()=>{v.selectedTracks.clear();this._renderPop();};
+    }
+    root.querySelectorAll('[data-buddy-review]').forEach(b=>b.onclick=()=>{
+      const mode=b.dataset.buddyReview;
+      if(mode==='artists'||mode==='artist'){const artists=mode==='artist'?[{buddy_id:v.bid,artist_id:v.id,name:v.data.name,source:this._buddyName(v.bid)}]:[...(this._buddyPicks||new Map()).values()];if(artists.length)this._push({view:'buddycopy',mode:'artists',artists,label:'Copy '+artists.length+' artist'+(artists.length===1?'':'s')});}
+      else {const tracks=mode==='album'?v.data.tracks.filter(t=>t.available&&!t.owned&&!t.edition_mismatch).map(t=>t.id):[...v.selectedTracks];if(tracks.length)this._push({view:'buddycopy',mode:'tracks',bid:v.bid,album:v.id,tracks,label:v.data.title+' · '+tracks.length+' songs from '+this._buddyName(v.bid)});}
+    });
+    const start=root.querySelector('[data-buddy-start]');if(start)start.onclick=async()=>{
+      if(v.copying)return;const settings={};root.querySelectorAll('[data-copy-setting]').forEach(input=>settings[input.dataset.copySetting]=+input.value);
+      v.copySettings=settings;
+      if(Object.values(settings).some(id=>!id)){v.copyError='Choose a folder and both profiles.';this._renderPop();return;}
+      v.copying=true;start.disabled=true;start.textContent='Starting…';
+      try{const result=await this._ws(v.mode==='artists'?'audarr/buddy_copy_artists':'audarr/buddy_copy_tracks',{...settings,...(v.mode==='artists'?{artists:v.artists.map(a=>({buddy_id:a.buddy_id,artist_id:a.artist_id}))}:{buddy_id:v.bid,album_id:v.album,track_ids:v.tracks})});
+        if(v.mode==='artists')this._buddyPicks?.clear();this._toast('Copy queued');if(this._pop?.includes(v)){this._pop=this._pop.filter(x=>x!==v);this._push({view:'buddyactivity',report:result.report_id});}
+      }catch(error){v.copying=false;v.copyError=error.message||'Could not start the copy.';if(this._pop?.includes(v))this._renderPop();}
+    };
+    root.querySelectorAll('[data-transfer-retry]').forEach(b=>b.onclick=()=>this._buddyTransfer(v,+b.dataset.transferRetry,'retry'));
+    root.querySelectorAll('[data-transfer-cancel]').forEach(b=>b.onclick=()=>{v.confirmCancel=+b.dataset.transferCancel;this._renderPop();});
+    root.querySelectorAll('[data-transfer-confirm]').forEach(b=>b.onclick=()=>this._buddyTransfer(v,+b.dataset.transferConfirm,'cancel'));
+    const keep=root.querySelector('[data-transfer-keep]');if(keep)keep.onclick=()=>{v.confirmCancel=null;this._renderPop();};
+  }
+  async _buddyTransfer(v,id,action){try{await this._ws('audarr/buddy_transfer_action',{transfer_id:id,action});v.confirmCancel=null;await this._fetchView(v);}catch(error){this._toast(error.message||'Could not update the copy.');}}
+  _clearCovers(){Object.values(this._covers||{}).forEach(url=>{if(url)URL.revokeObjectURL(url);});this._covers={};}
   _cover(kind, id) {
     if (!id || !this._data) return '';
     this._covers = this._covers || {};
     const key = kind + id;
     if (this._covers[key] !== undefined) return this._covers[key] || '';
     this._covers[key] = null;
-    this._hass.fetchWithAuth(kind === 'lookup' ? `/api/audarr/${this._data.entry_id}/lookupcover?name=${id}` : `/api/audarr/${this._data.entry_id}/cover/${kind}/${id}`)
+    const cache=this._covers,entry=this._data.entry_id;
+    const parts=String(id).split('/');
+    const path=kind==='buddy-avatar'?`/api/audarr/${entry}/buddy/${parts[0]}/avatar?v=${encodeURIComponent(parts[1]||'')}`:kind.startsWith('buddy-')?`/api/audarr/${entry}/buddy/${parts[0]}/cover/${kind.slice(6)}/${parts[1]}`:kind==='lookup'?`/api/audarr/${entry}/lookupcover?name=${id}`:`/api/audarr/${entry}/cover/${kind}/${id}`;
+    this._hass.fetchWithAuth(path)
       .then(r => r.ok ? r.blob() : null)
       .then(b => {
+        if(this._covers!==cache)return;
         const url = this._covers[key] = b ? URL.createObjectURL(b) : '';
         if (url && this._popEl) this._popEl.querySelectorAll(`[data-cv="${key}"]`).forEach(e => { e.style.backgroundImage = `url(${url})`; e.classList.add('has'); });
         if (!this._rr) this._rr = requestAnimationFrame(() => { this._rr = 0; this._render(); });
       })
-      .catch(() => { this._covers[key] = ''; });
+      .catch(() => { if(this._covers===cache)this._covers[key] = ''; });
     return '';
   }
 
@@ -194,7 +315,7 @@ class AudarrCard extends HTMLElement {
     const body = this._popEl && this._popEl.querySelector('.body');
     if (this._pop && body) this._pop[this._pop.length - 1].scroll = body.scrollTop;
     const prev = this._pop && this._pop[this._pop.length - 2];   // artist › album › same artist: just go back
-    if (prev && prev.view === v.view && prev.id === v.id) return this._back();
+    if (prev && ['artist','album'].includes(v.view) && prev.view === v.view && prev.id === v.id && prev.bid === v.bid) return this._back();
     this._pop = (this._pop || []).concat([v]);
     this._renderPop();
     this._fetchView(v);
@@ -209,8 +330,18 @@ class AudarrCard extends HTMLElement {
   }
 
   async _fetchView(v) {
+    if(v.loading)return;
+    v.loading=true;v.err=null;clearTimeout(v.pollTimer);
     try {
-      if (v.view === 'artists') { await this._loadArtists(); v.data = this._artists; }
+      if(v.view==='buddies')v.data=(this._data?.buddies||{}).connections||[];
+      else if(v.view==='buddycatalog')v.data=await this._buddyCatalog(v);
+      else if(v.view==='buddyartist'||v.view==='buddyalbum')v.data=await this._ws('audarr/buddy_browse',{view:v.view==='buddyartist'?'artist':'album',buddy_id:v.bid,item_id:v.id});
+      else if(v.view==='buddycopy')v.data=await this._ws('audarr/add_options');
+      else if(v.view==='buddyactivity'){
+        v.data=await this._ws('audarr/buddy_activity');
+        if(v.report)try{v.reportData=await this._ws('audarr/buddy_copy_report',{report_id:v.report});}catch(error){v.reportData={state:'Could not read the selection report: '+(error.message||'try again')};}
+      }
+      else if (v.view === 'artists') { await this._loadArtists(); v.data = this._artists; }
       else if (v.view === 'add') v.data = v.data || {};
       else if (v.view === 'list') {
         if (['missing', 'cutoff', 'mismatch'].includes(v.kind)) {
@@ -230,7 +361,9 @@ class AudarrCard extends HTMLElement {
       }
       else v.data = await this._ws('audarr/album', { album_id: v.id });
     } catch (e) { v.err = (e && e.message) || 'Audarr did not answer'; }
+    v.loading=false;
     if (this._pop && this._pop[this._pop.length - 1] === v) this._renderPop();
+    if(v.view==='buddyactivity'&&this._pop?.includes(v))v.pollTimer=setTimeout(()=>{if(this.isConnected&&this._pop?.[this._pop.length-1]===v)this._fetchView(v);},v.err?5000:2000);
   }
 
   _listFromSummary(kind) {
@@ -347,13 +480,15 @@ class AudarrCard extends HTMLElement {
     const v = P[P.length - 1], esc = s => this._esc(s), d = v.data;
     const dur = sec => { const t = Math.round(sec || 0); return t ? Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0') : ''; };
     const size = n => { n = Number(n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i < 3 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i]; };
-    const crumb = v.view === 'list' ? (LISTS[v.kind] || {}).t : { artists: 'Artists', artist: 'Artist', album: 'Album', add: 'Add artist', addform: 'Add artist' }[v.view];
+    const crumb = v.view === 'list' ? (LISTS[v.kind] || {}).t : { buddies:'Buddies',buddycatalog:'Buddy libraries',buddyartist:'Shared artist',buddyalbum:'Shared album',buddycopy:'Review your copy',buddyactivity:'Buddy copy activity',artists: 'Artists', artist: 'Artist', album: 'Album', add: 'Add artist', addform: 'Add artist' }[v.view];
     const pv = P[P.length - 2];
-    let top = `<div class="pbar">${pv ? `<button class="back" data-back="1">‹ ${esc({ artists: 'Artists', artist: (pv.data || {}).name || 'Artist', album: 'Album', add: 'Search', addform: 'Add artist', list: (LISTS[pv.kind] || {}).t }[pv.view])}</button>` : `<span class="crumb">${crumb}</span>`}`;
+    let top = `<div class="pbar">${pv ? `<button class="back" data-back="1">‹ ${esc({buddies:'Buddies',buddycatalog:'Buddy libraries',buddyartist:(pv.data||{}).name||'Shared artist',buddyalbum:'Shared album',buddycopy:'Review copy',buddyactivity:'Copy activity',artists: 'Artists', artist: (pv.data || {}).name || 'Artist', album: 'Album', add: 'Search', addform: 'Add artist', list: (LISTS[pv.kind] || {}).t }[pv.view])}</button>` : `<span class="crumb">${crumb}</span>`}`;
     let main = '', foot = '';
-    if (v.err) main = `<div class="msg err">${esc(v.err)}</div>`;
+    if (v.err) main = `<div class="msg err">${esc(v.err)}</div>`+(['buddycatalog','buddyartist','buddyalbum','buddyactivity','buddycopy'].includes(v.view)?'<button data-buddy-refresh>Try again</button>':'');
     else if (!d) main = '<div class="msg">Loading…</div>';
-    else if (v.view === 'list') {
+    else if (['buddies','buddycatalog','buddyartist','buddyalbum','buddycopy','buddyactivity'].includes(v.view)) {
+      const shared=this._buddyHtml(v,esc);main=shared.main;foot=shared.foot||'';
+    } else if (v.view === 'list') {
       top = top.replace(`<span class="crumb">${crumb}</span>`, `<span class="crumb">${esc(LISTS[v.kind].t)}</span>`);
       main = this._listHtml(v, esc);
       foot = `<div class="acts">${v.kind === 'missing' && (d.albums || []).length ? '<button data-lcmd="missing_album_search" data-label="Search all missing">Search all missing</button>' : ''}
@@ -436,6 +571,7 @@ class AudarrCard extends HTMLElement {
     el.querySelectorAll('[data-lmore]').forEach(b => b.addEventListener('click', () => { v.limit = Math.min(500, (v.limit || 50) + 100); this._fetchView(v); }));
     el.querySelectorAll('[data-lcmd]').forEach(b => b.addEventListener('click', () => this._action(b.dataset.lcmd, b.dataset.label)));
     el.querySelectorAll('[data-addview]').forEach(b => b.addEventListener('click', () => this._push({ view: 'add' })));
+    this._bindBuddies(el,v);
     if (q('[data-doadd]')) q('[data-doadd]').addEventListener('click', () => this._doAdd(v));
     const fi = q('.pfind');
     if (fi) {
@@ -479,6 +615,7 @@ class AudarrCard extends HTMLElement {
           <div data-browse="1" title="Browse the library"><b>${num(L.artists)}</b><span>artists</span></div><div data-browse="1" title="Browse the library"><b>${num(L.albums)}</b><span>albums</span></div>
           <div><b>${num(L.files)}</b><span>tracks</span></div><div><b>${size(L.size)}</b><span>on disk</span></div>
           <div class="${L.missing ? 'hl' : ''}" data-list="missing" title="Missing albums"><b>${num(L.missing)}</b><span>missing</span></div></div>`;
+      if(c.show_buddies&&d.buddies?.enabled)body+=`<div class="sec"><div class="h hrow"><span>Buddies · ${(d.buddies.connections||[]).filter(b=>b.status==='active'&&b.online).length} connected</span><button data-buddy-all>Browse libraries</button></div><div class="buddy-list">${(d.buddies.connections||[]).map(b=>this._buddyTile(b,esc)).join('')||'<div class="msg">Connect your first buddy in Audarr.</div>'}</div></div>`;
       const q = (d.queue || []).filter(x => ['queued', 'downloading', 'importing', 'completed'].includes(x.status));
       if (c.show_downloads && q.length) body += `<div class="sec"><div class="h">Downloading</div>` + q.slice(0, 6).map(x => `
           <div class="dl" data-album="${x.album_id}"><div class="cv" style="${this._cover('album', x.album_id) ? `background-image:url(${this._cover('album', x.album_id)})` : ''}"></div>
@@ -518,10 +655,9 @@ class AudarrCard extends HTMLElement {
           <input class="afilter" type="search" placeholder="Filter…" value="${esc(this._afilter || '')}"></div>
           <div class="agrid">${AR.map(a => this._artistTile(a, esc)).join('')}</div></div>`;
       if (c.show_actions) body += `<div class="acts">
-          <button data-cmd="MissingAlbumSearch" data-label="Search all missing">Search missing</button>
-          <button data-cmd="RssSync" data-label="RSS sync">RSS sync</button>
+          ${!d.features?.library_only?'<button data-cmd="MissingAlbumSearch" data-label="Search all missing">Search missing</button><button data-cmd="RssSync" data-label="RSS sync">RSS sync</button>':''}
           <button data-browse="1">Browse library</button>
-          <button data-addartist="1">Add artist</button>
+          ${!d.features?.library_only?'<button data-addartist="1">Add artist</button>':''}
           <button class="primary" data-open="">Open Audarr</button></div>`;
     }
     if (!this._main) {
@@ -542,6 +678,7 @@ class AudarrCard extends HTMLElement {
     this._main.querySelectorAll('[data-album]').forEach(el => el.addEventListener('click', () => this._openAlbum(el.dataset.album)));
     this._main.querySelectorAll('[data-artist]').forEach(el => el.addEventListener('click', () => this._openArtist(el.dataset.artist)));
     this._main.querySelectorAll('[data-browse]').forEach(el => el.addEventListener('click', () => this._browse()));
+    this._bindBuddies(this._main);
     this._main.querySelectorAll('[data-list]').forEach(el => el.addEventListener('click', () => this._push({ view: 'list', kind: el.dataset.list })));
     this._main.querySelectorAll('[data-addartist]').forEach(el => el.addEventListener('click', () => this._push({ view: 'add' })));
     this._main.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => this._open(el.dataset.open)));
@@ -552,6 +689,7 @@ class AudarrCard extends HTMLElement {
 }
 
 AudarrCard.css = `
+  .buddy-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.buddy-person{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--secondary-background-color,#20262d);padding:14px;color:inherit}.buddy-person small{display:flex;gap:6px;align-items:center;color:var(--mut);font-size:11px;margin-top:6px}.buddy-person b{font-size:14px}.buddy-person:disabled{opacity:.6}.cv.buddy-face{width:46px;height:46px;flex:none}.buddy-dot{display:inline-block;width:7px;height:7px;background:#78828c;border-radius:50%}.buddy-dot.online{background:var(--ac)}.buddy-tools{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:20px}.buddy-tools label{display:grid;gap:5px;font-size:11px;flex:1;min-width:150px}.buddy-tools input,.buddy-tools select{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:var(--secondary-background-color,#20262d);border:1px solid var(--line);border-radius:7px;padding:10px}.buddy-tools button,.buddy-selection button,.buddy-transfer button{font:inherit;font-size:12px;border:1px solid var(--line);background:transparent;color:inherit;padding:9px 12px;border-radius:7px;cursor:pointer}.buddy-selection{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px;margin-bottom:20px}.buddy-pick label{display:flex;align-items:center;gap:7px;font-size:10px;color:var(--mut);margin-bottom:10px}.buddy-pick .art{width:100%;padding:0;border:0;color:inherit;background:none;font:inherit}.buddy-pick .n,.buddy-pick .s,.buddy-agrid .art>span,.v-buddyartist .alb>span{display:block}.v-buddyartist .alb{background:none;border:0;color:inherit;padding:0;font:inherit;text-align:left;min-width:0}.v-buddyartist .cv.pc{width:100px;height:100px}.buddy-tracks label{display:grid;grid-template-columns:20px 20px 1fr auto 40px;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:12px 0;font-size:12px}.buddy-tracks small{font-size:10px;color:var(--mut)}.buddy-tracks label:has(input:disabled){opacity:.6}.buddy-tracks b{font-weight:500}.buddy-transfer{padding:18px 0;border-bottom:1px solid var(--line)}.buddy-transfer p{font-size:12px;color:var(--mut);margin:8px 0}.buddy-transfer button{margin:8px 7px 0 0}.buddy-confirm{padding:12px;border:1px solid #a86453;border-radius:8px;margin-top:10px}.buddy-report{padding:16px;border:1px solid var(--line);border-radius:10px;margin-bottom:20px}.buddy-report p{font-size:12px;line-height:1.7}.buddy-report>div{padding:12px 0;border-top:1px solid var(--line);font-size:12px}.buddy-report h3,.buddy-transfer h3{font-size:17px}.buddy-tools+.msg{padding:10px}.buddy-selection>span{margin-right:auto}.v-buddycopy h3{font-size:20px}.v-buddycopy .body>p{font-size:13px;line-height:1.8;color:var(--mut)}.v-buddycopy li{font-size:12px;margin:8px 0}.v-buddycopy .form{margin-top:22px}@media(max-width:500px){.buddy-tools label{min-width:120px}.buddy-tracks label{grid-template-columns:20px 18px 1fr 35px;gap:6px}.buddy-tracks small{grid-column:3/5;grid-row:auto}.buddy-tracks label>span:last-child{grid-column:4;grid-row:1}.buddy-tracks label{position:relative}.buddy-list{grid-template-columns:1fr}}
   :host { --ac: #19b37a; --ac2: #2be09a; --fg: var(--primary-text-color); --mut: var(--secondary-text-color); --line: var(--divider-color, rgba(127,127,127,.2)); }
   ha-card { padding: 16px; overflow: hidden; }
   .msg { padding: 18px; color: var(--mut); } .msg.err { color: var(--error-color, #e2574c); }

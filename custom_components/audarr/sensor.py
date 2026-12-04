@@ -47,6 +47,8 @@ def _rip(d: dict) -> dict:
 
 COUNT = {"state_class": SensorStateClass.MEASUREMENT}
 SENSORS: tuple[AudarrSensorDescription, ...] = (
+    AudarrSensorDescription(key="buddies_connected", icon="mdi:account-multiple-check", native_unit_of_measurement="buddies",
+                            value=lambda d: sum(bool(b.get("online") and b.get("status")=="active") for b in (d.get("buddies") or {}).get("connections", [])), **COUNT),
     AudarrSensorDescription(key="artists", icon="mdi:account-music", native_unit_of_measurement="artists", value=_lib("artists"), **COUNT),
     AudarrSensorDescription(key="albums", icon="mdi:album", native_unit_of_measurement="albums", value=_lib("albums"), **COUNT),
     AudarrSensorDescription(key="monitored_albums", icon="mdi:bookmark-music", native_unit_of_measurement="albums",

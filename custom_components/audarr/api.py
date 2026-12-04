@@ -10,6 +10,10 @@ import aiohttp
 class AudarrError(Exception):
     """Audarr could not be reached or answered with an error."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class AudarrAuthError(AudarrError):
     """The API key was refused."""
@@ -40,7 +44,7 @@ class AudarrClient:
                     body = None
                 if r.status >= 400:
                     msg = body.get("error") if isinstance(body, dict) else None
-                    raise AudarrError(msg or f"HTTP {r.status}")
+                    raise AudarrError(msg or f"HTTP {r.status}", status=r.status)
                 return body
         except aiohttp.ClientError as e:
             raise AudarrError(f"cannot reach Audarr at {self.url}: {e}") from e

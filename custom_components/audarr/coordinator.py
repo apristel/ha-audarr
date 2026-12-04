@@ -19,10 +19,22 @@ class AudarrCoordinator(DataUpdateCoordinator[dict]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: AudarrClient, interval: int) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry, update_interval=timedelta(seconds=interval))
         self.client = client
+        self._legacy_buddies = True
 
     async def _async_update_data(self) -> dict:
         try:
-            return await self.client.summary()
+            data = await self.client.summary()
+            if "buddies" not in data and self._legacy_buddies:
+                try:
+                    state = await self.client.request("GET", "/buddies", timeout=10)
+                    data["buddies"] = {"enabled": True, "connections": state.get("buddies", [])}
+                except AudarrAuthError:
+                    raise
+                except AudarrError as error:
+                    if error.status == 404:
+                        self._legacy_buddies = False
+                    data["buddies"] = {"enabled": False, "connections": []}
+            return data
         except AudarrAuthError as e:
             raise ConfigEntryAuthFailed(str(e)) from e
         except AudarrError as e:

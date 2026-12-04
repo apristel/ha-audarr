@@ -40,6 +40,18 @@
 
 ## What you get
 
+### Audarr Buddies, entirely in Home Assistant
+
+See each buddy’s chosen avatar and connection status on the card, plus a connected-buddy count and a separate connectivity sensor per buddy. Names update when you rename a connection in Audarr. New buddies appear without reloading the integration; removed buddies become unavailable.
+
+Choose **Browse libraries** to see shared artists from every buddy together, or select one library. Search and page through the collection, open artists, browse their albums, and inspect the track lists. Select several artists, an entire available album, or individual songs, then choose the destination folder and quality/metadata profiles in HA. **Start copy** is the explicit confirmation that queues the transfer. Nothing copies just from browsing or connecting.
+
+**Copy activity** stays inside HA too: follow preparation reports, skips and errors, transfer progress, and completed imports. Retry/resume interrupted copies or cancel with confirmation. An offline buddy does not prevent browsing the others. Own songs and incompatible editions are excluded from track selection. Copy management requires a Home Assistant administrator.
+
+The `show_buddies` card option is on by default, but the section only appears when Buddies is enabled in Audarr. Dashboard actions can open the browser with `audarr: buddies`. Avatar images and shared album/artist artwork pass through HA authentication; the Audarr API key never goes to the browser.
+
+**Compatibility:** library browsing and album/song copies work with Audarr versions that have Buddies. Artist batch copying requires Audarr 0.9.12+. Profile avatars and the expanded summary require the upcoming avatar-enabled Audarr build; older peers show their initial. Current Audarr Library Only mode hides the card’s acquisition actions.
+
 | | |
 |---|---|
 | **Sensors** | Artists · Albums · Monitored albums · Tracks · Library size · Missing albums · Upgrades wanted · Wrong files · Downloading (with progress) · Blocked downloads · Health issues · Last added (with cover) · Next release · CD ripping (with progress) · Version |

@@ -24,11 +24,13 @@ from homeassistant.helpers.typing import ConfigType
 from .api import AudarrClient, AudarrError
 from .const import CARD_URL, COMMANDS, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN, EVENTS
 from .coordinator import AudarrCoordinator
+from .buddy import (AudarrBuddyAvatarView, AudarrBuddyCoverView, ws_buddy_browse, ws_buddy_activity,
+                    ws_buddy_copy_artists, ws_buddy_copy_tracks, ws_buddy_copy_report, ws_buddy_transfer_action)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CALENDAR, Platform.TODO, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-VERSION = "0.1.7"
+VERSION = "0.1.8"
 
 
 @dataclass
@@ -51,6 +53,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")          # the card is available without adding a resource
     hass.http.register_view(AudarrCoverView())
     hass.http.register_view(AudarrLookupCoverView())
+    hass.http.register_view(AudarrBuddyAvatarView())
+    hass.http.register_view(AudarrBuddyCoverView())
+    websocket_api.async_register_command(hass, ws_buddy_browse)
+    for command in (ws_buddy_activity, ws_buddy_copy_artists, ws_buddy_copy_tracks, ws_buddy_copy_report, ws_buddy_transfer_action):
+        websocket_api.async_register_command(hass, command)
     websocket_api.async_register_command(hass, ws_summary)
     websocket_api.async_register_command(hass, ws_wanted)
     websocket_api.async_register_command(hass, ws_album)
