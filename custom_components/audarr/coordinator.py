@@ -20,10 +20,14 @@ class AudarrCoordinator(DataUpdateCoordinator[dict]):
         super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry, update_interval=timedelta(seconds=interval))
         self.client = client
         self._legacy_buddies = True
+        self._audarr_version = None
 
     async def _async_update_data(self) -> dict:
         try:
             data = await self.client.summary()
+            if data.get("version") != self._audarr_version:
+                self._legacy_buddies = True
+                self._audarr_version = data.get("version")
             if "buddies" not in data and self._legacy_buddies:
                 try:
                     state = await self.client.request("GET", "/buddies", timeout=10)

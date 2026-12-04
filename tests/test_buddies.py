@@ -72,3 +72,19 @@ async def test_buddy_browser_and_activity_are_read_only(hass,aioclient_mock,hass
     await ws.send_json({'id':2,'type':'audarr/buddy_activity','entry_id':entry.entry_id})
     result=await ws.receive_json();assert result['success'] and result['result']['transfers'][0]['done']==25
     assert 'private_key' not in str(result)
+
+
+async def test_buddy_avatar_is_proxied_through_ha_and_bad_content_is_rejected(hass,aioclient_mock,hass_client):
+    entry=await setup(hass,aioclient_mock);client=await hass_client()
+    request=AsyncMock(return_value=(b'\xff\xd8avatar','image/jpeg'))
+    entry.runtime_data.client.request=request
+    result=await client.get(f'/api/audarr/{entry.entry_id}/buddy/7/avatar')
+    assert result.status==200 and await result.read()==b'\xff\xd8avatar'
+    assert request.call_args.args==('GET','/buddies/7/avatar')
+    request.return_value=(b'<svg>bad</svg>','image/svg+xml')
+    result=await client.get(f'/api/audarr/{entry.entry_id}/buddy/7/avatar');assert result.status==404
+    data=deepcopy(SUMMARY);data['buddies']={'enabled':True,'connections':[{'id':7,'name':'Office','status':'active','online':True,'avatar_hash':'a'*64}]}
+    entry.runtime_data.coordinator.async_set_updated_data(data);await hass.async_block_till_done()
+    entity=er.async_get(hass).async_get_entity_id('binary_sensor','audarr',entry.entry_id+'_buddy_7_connected')
+    picture=hass.states.get(entity).attributes['entity_picture']
+    assert f'/api/audarr/{entry.entry_id}/buddy/7/avatar?' in picture and 'authSig=' in picture
