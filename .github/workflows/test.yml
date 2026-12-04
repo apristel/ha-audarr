@@ -20,6 +20,8 @@ jobs:
           node-version: '22'
       - run: pip install pytest-homeassistant-custom-component==0.13.375
       - run: pip install homeassistant==${{ matrix.homeassistant }}
-      - run: pytest -q
+      # HA 2026.12 initializes its httpx compatibility alias before pytest plugins
+      # (some of which import httpx themselves) are loaded.
+      - run: python -c "import homeassistant; import pytest; raise SystemExit(pytest.main(['-q']))"
       - run: node --check custom_components/audarr/www/audarr-card.js
       - run: node --test tests/test-card.cjs
