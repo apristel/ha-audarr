@@ -101,7 +101,7 @@ class AudarrCard extends HTMLElement {
       const data=await this._hass.connection.sendMessagePromise(msg);
       if(sequence!==this._loadRequest)return;
       this._data = data;
-      if (this._config.show_wanted) {
+      if (this._config.show_wanted&&!data.features?.library_only) {
         this._wanted = await this._hass.connection.sendMessagePromise(Object.assign({ type: 'audarr/wanted', limit: this._wantedLimit },
           this._config.entry_id ? { entry_id: this._config.entry_id } : {}));
       }
@@ -157,7 +157,7 @@ class AudarrCard extends HTMLElement {
       const rows=(d.sources||[]).flatMap(s=>s.records.map(a=>({...a,bid:s.bid,source:s.name}))).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
       return {main:`<div class="buddy-tools"><label>Library<select id="buddy-source"><option value="0">All buddies</option>${peers.filter(b=>b.status==='active').map(b=>`<option value="${b.id}" ${v.bid===b.id?'selected':''}>${esc(b.name)}${b.online?'':' · Offline'}</option>`).join('')}</select></label><label>Search shared artists<input id="buddy-find" type="search" value="${esc(v.q||'')}" placeholder="All artists shown by default"></label><button data-buddy-find>Search</button><button data-buddy-refresh>Refresh</button></div><div class="buddy-selection"><span data-buddy-count>${picks.size} selected</span><button data-buddy-select>Choose visible</button><button data-buddy-clear>Clear</button></div>`+
         (d.sources||[]).filter(s=>s.error).map(s=>`<p class="msg err">${esc(s.name)}: ${esc(s.error)} <button data-buddy-retry="${s.bid}">Retry</button></p>`).join('')+
-        `<div class="agrid buddy-agrid">${rows.map(a=>`<div class="buddy-pick"><label><input type="checkbox" data-buddy-pick="${a.bid}/${a.id}" ${picks.has(a.bid+'/'+a.id)?'checked':''}> Select artist</label><button class="art" data-buddy-artist="${a.id}" data-bid="${a.bid}">${cover('artist',a.id,a.bid)}<span class="n">${esc(a.name)}</span><span class="s">${esc(a.source)}</span></button></div>`).join('')}</div>`+(rows.length?'':'<div class="msg">No shared artists found. Clear your search or check that a buddy is online and sharing music.</div>')+
+        `<div class="agrid buddy-agrid">${rows.map(a=>`<div class="buddy-pick"><label><input type="checkbox" aria-label="Select ${esc(a.name)} from ${esc(a.source)}" data-buddy-pick="${a.bid}/${a.id}" ${picks.has(a.bid+'/'+a.id)?'checked':''}> Select artist</label><button class="art" data-buddy-artist="${a.id}" data-bid="${a.bid}">${cover('artist',a.id,a.bid)}<span class="n">${esc(a.name)}</span><span class="s">${esc(a.source)}</span></button></div>`).join('')}</div>`+(rows.length?'':'<div class="msg">No shared artists found. Clear your search or check that a buddy is online and sharing music.</div>')+
         (d.sources||[]).filter(s=>s.records.length<s.total).map(s=>`<button class="more" data-buddy-more="${s.bid}">More from ${esc(s.name)} · ${s.records.length} of ${s.total}</button>`).join(''),
         foot:`<div class="acts">${copy('artists',picks.size,'Review selected artists…')}<button data-buddy-activity>Copy activity</button></div>`};
     }
@@ -175,7 +175,7 @@ class AudarrCard extends HTMLElement {
     if(v.view==='buddyactivity'){
       const report=v.reportData;
       let main=report?`<div class="buddy-report"><h3>Artist copy selection</h3><p>${esc(report.message||report.state)}</p>${(report.artists||[]).map(a=>`<div><b>${esc(a.name||'Artist')}</b> · ${esc(a.source||'')}<p>${a.queued||0} albums queued · ${a.owned||0} owned · ${a.already_queued||0} already queued</p>${(a.errors||[]).map(e=>`<p class="err">${esc(e.album||'')}: ${esc(e.message)}</p>`).join('')}</div>`).join('')}</div>`:'';
-      main+=`<h3>Buddy copies</h3>`+(d.transfers||[]).map(t=>{const progress=t.total?Math.max(0,Math.min(100,100*t.done/t.total)):0;return `<article class="buddy-transfer"><b>${esc(t.title||'Music copy')}</b><p>${esc(this._buddyName(t.buddy_id))} · ${esc(t.status)} · ${Math.round(progress)}%</p><div class="bar"><i style="width:${progress}%"></i></div><p class="s">${esc(t.message||'')}</p>${['waiting','blocked','failed'].includes(t.status)?`<button data-transfer-retry="${t.id}">Retry / resume</button>`:''}${['queued','downloading','waiting','blocked'].includes(t.status)?`<button data-transfer-cancel="${t.id}">Cancel copy</button>`:''}${v.confirmCancel===t.id?`<div class="buddy-confirm"><p>Cancel this copy? Already imported music stays in your library.</p><button data-transfer-confirm="${t.id}">Yes, cancel copy</button><button data-transfer-keep>Keep copying</button></div>`:''}</article>`;}).join('');
+      main+=`<h3>Buddy copies</h3>`+(d.transfers||[]).map(t=>{const progress=t.status==='completed'?100:t.total?Math.max(0,Math.min(100,100*t.done/t.total)):0;return `<article class="buddy-transfer"><b>${esc(t.title||'Music copy')}</b><p>${esc(this._buddyName(t.buddy_id))} · ${esc(t.status)} · ${Math.round(progress)}%</p><div class="bar"><i style="width:${progress}%"></i></div><p class="s">${esc(t.message||'')}</p>${['waiting','blocked','failed'].includes(t.status)?`<button data-transfer-retry="${t.id}">Retry / resume</button>`:''}${['queued','downloading','waiting','blocked'].includes(t.status)?`<button data-transfer-cancel="${t.id}">Cancel copy</button>`:''}${v.confirmCancel===t.id?`<div class="buddy-confirm"><p>Cancel this copy? Already imported music stays in your library.</p><button data-transfer-confirm="${t.id}">Yes, cancel copy</button><button data-transfer-keep>Keep copying</button></div>`:''}</article>`;}).join('');
       if(!d.transfers?.length)main+='<p class="msg">No buddy transfers yet. New copies will appear here automatically.</p>';
       return {main,foot:'<div class="acts"><button data-buddy-refresh>Refresh now</button></div>'};
     }
@@ -213,7 +213,7 @@ class AudarrCard extends HTMLElement {
     root.querySelectorAll('[data-buddy-review]').forEach(b=>b.onclick=()=>{
       const mode=b.dataset.buddyReview;
       if(mode==='artists'||mode==='artist'){const artists=mode==='artist'?[{buddy_id:v.bid,artist_id:v.id,name:v.data.name,source:this._buddyName(v.bid)}]:[...(this._buddyPicks||new Map()).values()];if(artists.length)this._push({view:'buddycopy',mode:'artists',artists,label:'Copy '+artists.length+' artist'+(artists.length===1?'':'s')});}
-      else {const tracks=mode==='album'?v.data.tracks.filter(t=>t.available&&!t.owned&&!t.edition_mismatch).map(t=>t.id):[...v.selectedTracks];if(tracks.length)this._push({view:'buddycopy',mode:'tracks',bid:v.bid,album:v.id,tracks,label:v.data.title+' · '+tracks.length+' songs from '+this._buddyName(v.bid)});}
+      else {const tracks=mode==='album'?v.data.tracks.filter(t=>t.available&&!t.owned&&!t.edition_mismatch).map(t=>t.id):[...v.selectedTracks];if(tracks.length)this._push({view:'buddycopy',mode:'tracks',bid:v.bid,album:v.id,tracks,label:v.data.title+' · '+tracks.length+(tracks.length===1?' song from ':' songs from ')+this._buddyName(v.bid)});}
     });
     const start=root.querySelector('[data-buddy-start]');if(start)start.onclick=async()=>{
       if(v.copying)return;const settings={};root.querySelectorAll('[data-copy-setting]').forEach(input=>settings[input.dataset.copySetting]=+input.value);
@@ -634,7 +634,7 @@ class AudarrCard extends HTMLElement {
           <div class="alb" title="${esc(x.artist)} – ${esc(x.album)}" data-album="${x.album_id}"><div class="cv big" style="${this._cover('album', x.album_id) ? `background-image:url(${this._cover('album', x.album_id)})` : ''}">${x.event === 'ripped' ? '<span class="tag">CD</span>' : ''}</div>
             <div class="n">${esc(x.album)}</div><div class="s">${esc(x.artist)}</div></div>`).join('') + '</div></div>';
       const up = (d.upcoming || []).slice(0, 4);
-      if (c.show_upcoming && up.length) body += `<div class="sec"><div class="h">Coming up</div>` + up.map(x => {
+      if (c.show_upcoming && d.features?.calendar!==false && up.length) body += `<div class="sec"><div class="h">Coming up</div>` + up.map(x => {
           const dt = new Date(x.release_date + 'T12:00:00');
           return `<div class="up" data-album="${x.id}"><div class="date"><b>${dt.getDate()}</b><span>${dt.toLocaleString(undefined, { month: 'short' })}</span></div>
             <div class="info"><div class="n">${esc(x.title)}</div><div class="s">${esc(x.artist_name)} · ${esc(x.album_type || 'Album')}</div></div></div>`; }).join('') + '</div>';
@@ -821,6 +821,7 @@ AudarrCard.css = `
     .cv.pc, .cv.pc.round { width: 84px; height: 84px; } .form { grid-template-columns: 1fr; }
     .pbar:has(.pfilter) .crumb, .pbar:has(.pfind) .crumb { display: none; } .agrid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); } .sheet { height: 88vh; } .trk { grid-template-columns: 22px 1fr 40px 14px; } .trk .q { display: none; } }
   .sig { margin-top: 12px; text-align: right; font-size: 10.5px; color: var(--mut); opacity: .55; }
+  .buddy-person>.cv.buddy-face{width:46px;height:46px;min-width:46px;aspect-ratio:1}.buddy-person .info{display:flex;flex-direction:column}.buddy-agrid .art .n{white-space:normal}.v-buddyartist .ph-head>.cv{width:112px;height:112px;flex:none}.v-buddycopy .form select{max-width:100%}.buddy-person>.cv .ini{font-size:23px}
   @media (max-width: 500px) { .stats { grid-template-columns: repeat(6, 1fr); } .stats > div { grid-column: span 2; } .stats > div:nth-child(n+4) { grid-column: span 3; } }
 `;
 
