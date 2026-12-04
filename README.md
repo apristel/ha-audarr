@@ -58,7 +58,7 @@ The `show_buddies` card option is on by default, but the section only appears wh
 
 Screenshots show the actual integration card with a demo collection.
 
-**Compatibility:** library browsing and album/song copies work with Audarr versions that have Buddies. Artist batch copying requires Audarr 0.9.12+. Profile avatars and the expanded summary require Audarr **0.9.13+**; update both buddies for avatar exchange. Older peers show their initial. Current Audarr Library Only mode hides the card’s acquisition actions. The integration is tested with HA 2026.10.4 and 2026.12.0.
+**Compatibility:** library browsing and album/song copies work with Audarr versions that have Buddies. Artist batch copying requires Audarr 0.9.12+. Profile avatars and the expanded summary require Audarr **0.9.13+**; update both buddies for avatar exchange. Older peers show their initial. Current Audarr Library Only mode hides the card’s acquisition actions. The full integration suite runs on HA 2026.10.4; independent runtime checks on HA 2026.12.0 cover module imports, registration, buddy entities and copy commands.
 
 ### Audarr’s icon in the Marketplace
 
