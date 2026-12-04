@@ -50,7 +50,19 @@ Choose **Browse libraries** to see shared artists from every buddy together, or 
 
 The `show_buddies` card option is on by default, but the section only appears when Buddies is enabled in Audarr. Dashboard actions can open the browser with `audarr: buddies`. Avatar images and shared album/artist artwork pass through HA authentication; the Audarr API key never goes to the browser.
 
-**Compatibility:** library browsing and album/song copies work with Audarr versions that have Buddies. Artist batch copying requires Audarr 0.9.12+. Profile avatars and the expanded summary require the upcoming avatar-enabled Audarr build; older peers show their initial. Current Audarr Library Only mode hides the card’s acquisition actions.
+![Buddy avatars and connection status in the Audarr card](docs/screenshots/buddies/status.png)
+
+| Browse and select | Review before copying |
+|---|---|
+| ![Combined buddy libraries](docs/screenshots/buddies/browser.png) | ![Copy review inside Home Assistant](docs/screenshots/buddies/copy.png) |
+
+Screenshots show the actual integration card with a demo collection.
+
+**Compatibility:** library browsing and album/song copies work with Audarr versions that have Buddies. Artist batch copying requires Audarr 0.9.12+. Profile avatars and the expanded summary require Audarr **0.9.13+**; update both buddies for avatar exchange. Older peers show their initial. Current Audarr Library Only mode hides the card’s acquisition actions. The integration is tested with HA 2026.10.4 and 2026.12.0.
+
+### Audarr’s icon in the Marketplace
+
+The integration includes Audarr’s own icon in standard and high resolution, using Home Assistant’s local `brand/` folder support (HA 2026.3+). No separate icon download is needed. After updating the integration, restart HA and refresh the browser if an old placeholder remains cached. Older HACS versions can still show a placeholder in their store even when HA’s integration page displays the correct icon.
 
 | | |
 |---|---|
