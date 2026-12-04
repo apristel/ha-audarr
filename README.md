@@ -93,6 +93,8 @@ Covers load through Home Assistant's own login, so your Audarr API key never rea
 
 Then add the card: edit a dashboard › **Add card** › **Audarr**.
 
+**Update button disabled after an older installation?** Some early installs were tracked by a commit such as `2683424` instead of a release number. Marketplace can show the new release while HA’s update dialog incorrectly says **Up-to-date**. Open Audarr’s Marketplace page → **⋮ → Install another version**, select **v0.1.8** (or the current named release), and choose **Update** in that version dialog. Restart HA afterward. The installation is then tracked by a release version for future updates; no removal or reconfiguration is needed.
+
 ```yaml
 type: custom:audarr-card
 # optional:
