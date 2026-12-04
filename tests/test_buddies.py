@@ -76,7 +76,11 @@ async def test_buddy_browser_and_activity_are_read_only(hass,aioclient_mock,hass
 
 async def test_buddy_avatar_is_proxied_through_ha_and_bad_content_is_rejected(hass,aioclient_mock,hass_client):
     entry=await setup(hass,aioclient_mock);client=await hass_client()
-    request=AsyncMock(return_value=(b'\xff\xd8avatar','image/jpeg'))
+    original=entry.runtime_data.client.request
+    async def route(method,path,**kwargs):
+        if path.endswith('/avatar'): return request.return_value
+        return await original(method,path,**kwargs)
+    request=AsyncMock(side_effect=route,return_value=(b'\xff\xd8avatar','image/jpeg'))
     entry.runtime_data.client.request=request
     result=await client.get(f'/api/audarr/{entry.entry_id}/buddy/7/avatar')
     assert result.status==200 and await result.read()==b'\xff\xd8avatar'
